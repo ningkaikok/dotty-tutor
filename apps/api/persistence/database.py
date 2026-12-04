@@ -1,15 +1,10 @@
-"""Database URL and JSON value helpers.
-
-This module contains infrastructure rules rather than product data access.  A
-store can therefore reuse the same PostgreSQL setup without importing
-application-specific persistence composition.
-"""
+"""Database URL and JSON value helpers."""
 
 from __future__ import annotations
 
 import json
 import os
-from typing import Any
+from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 
@@ -19,10 +14,9 @@ class DatabaseConfigurationError(RuntimeError):
 
 def normalize_database_url(value: str) -> str:
     """Use the psycopg 3 SQLAlchemy dialect for common PostgreSQL URLs."""
-    if value.startswith("postgres://"):
-        return "postgresql+psycopg://" + value.removeprefix("postgres://")
-    if value.startswith("postgresql://"):
-        return "postgresql+psycopg://" + value.removeprefix("postgresql://")
+    for prefix in ("postgres://", "postgresql://"):
+        if value.startswith(prefix):
+            return "postgresql+psycopg://" + value.removeprefix(prefix)
     return value
 
 
@@ -46,31 +40,47 @@ def build_postgres_url_from_env() -> str:
 
 
 def resolve_database_url(explicit_url: str | None = None) -> str:
-    """Resolve an explicit target or a configured PostgreSQL environment.
-
-    ``DOTTY_DATA_DIR`` is intentionally not consulted here: it selects file
-    assets only and must never silently select a local database.
-    """
-    if explicit_url:
-        normalized = normalize_database_url(explicit_url)
+    """Resolve an explicit target or a configured PostgreSQL environment."""
+    candidate = explicit_url or os.getenv("DATABASE_URL")
+    if candidate:
+        normalized = normalize_database_url(candidate)
         if not normalized.startswith("postgresql"):
-            raise DatabaseConfigurationError(
-                "数据库 URL 必须指向 PostgreSQL。"
-            )
-        return normalized
-    configured_url = os.getenv("DATABASE_URL")
-    if configured_url:
-        normalized = normalize_database_url(configured_url)
-        if not normalized.startswith("postgresql"):
-            raise DatabaseConfigurationError(
-                "DATABASE_URL 必须指向 PostgreSQL。"
-            )
+            label = "数据库 URL" if explicit_url else "DATABASE_URL"
+            raise DatabaseConfigurationError(f"{label} 必须指向 PostgreSQL。")
         return normalized
     return build_postgres_url_from_env()
 
 
 def decode_json(value: Any) -> Any:
     """Return a JSON value from either the driver's native value or text."""
-    if isinstance(value, str):
-        return json.loads(value)
-    return value
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _snake_to_camel(name: str) -> str:
+    head, *tail = name.split("_")
+    return head + "".join(part.capitalize() for part in tail)
+
+
+def row_to_camel(
+    row: Mapping[Any, Any],
+    *,
+    json_cols: Iterable[str] = (),
+    strip_json_suffix: bool = True,
+    omit: Iterable[str] = (),
+    rename: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Map a SQLAlchemy row mapping from snake_case columns to camelCase API keys."""
+    json_set = set(json_cols)
+    omit_set = set(omit)
+    rename_map = rename or {}
+    result: dict[str, Any] = {}
+    for key, value in row.items():
+        if key in omit_set:
+            continue
+        if key in json_set:
+            value = decode_json(value) if value is not None else None
+            out_key = rename_map.get(key) or _snake_to_camel(key.removesuffix("_json") if strip_json_suffix else key)
+        else:
+            out_key = rename_map.get(key) or _snake_to_camel(key)
+        result[out_key] = value
+    return result

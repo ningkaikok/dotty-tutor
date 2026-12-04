@@ -12,7 +12,6 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
-    Engine,
     Float,
     ForeignKey,
     Index,
@@ -26,7 +25,7 @@ from sqlalchemy import (
 )
 
 from persistence.base import DatabaseStore
-from persistence.database import decode_json
+from persistence.database import decode_json, row_to_camel
 from persistence.schema import json_document
 
 quality_review_metadata = MetaData()
@@ -124,30 +123,24 @@ quality_review_decisions = Table(
 )
 Index("ix_quality_review_decisions_case", quality_review_decisions.c.case_id, quality_review_decisions.c.created_at)
 
+_PENDING_STATUSES = {"pending_source_verification", "pending_human_review", "decision_recorded_pending_source"}
+_REVISION_KEYS = (
+    "case_id", "record_version", "source_fingerprint", "input_fingerprint", "output_fingerprint",
+    "source_json", "locator_json", "input_json", "expected_json", "actual_json", "created_at",
+)
+
 
 def _canonical_hash(value: Any) -> str:
-    payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 class QualityReviewStore(DatabaseStore):
     """Persist immutable case snapshots and append-only reviewer decisions."""
 
-    def __init__(self, database_url: str | None = None, data_root: str | None = None, *, engine: Engine | None = None) -> None:
-        super().__init__(database_url=database_url, data_root=data_root)
-        if engine is not None:
-            self.engine.dispose()
-            self.engine = engine
-            self.database_url = str(engine.url)
-            self._owns_engine = False
-        else:
-            self._owns_engine = True
-
-    def close(self) -> None:
-        if self._owns_engine:
-            super().close()
-
-    def create_package(self, *, title: str, source_kind: str, source: dict[str, Any], cases: list[dict[str, Any]], actor_id: str, actor_identity_verified: bool = False, now: float | None = None) -> dict[str, Any]:
+    def create_package(
+        self, *, title: str, source_kind: str, source: dict[str, Any], cases: list[dict[str, Any]],
+        actor_id: str, actor_identity_verified: bool = False, now: float | None = None,
+    ) -> dict[str, Any]:
         timestamp = time.time() if now is None else now
         package_id = uuid.uuid4().hex
         prepared: list[dict[str, Any]] = []
@@ -157,55 +150,30 @@ class QualityReviewStore(DatabaseStore):
             if external_id in seen_ids:
                 raise ValueError("案例 ID 不能重复")
             seen_ids.add(external_id)
-            case_id = uuid.uuid4().hex
-            source_part = item["source"]
-            locator = item["sourceLocator"]
-            inputs = item.get("input", {})
-            expected = item["expected"]
-            actual = item.get("actual", {})
-            immutable_source = {"source": source_part, "sourcePage": item["sourcePage"], "sourceLocator": locator}
+            source_part, locator = item["source"], item["sourceLocator"]
+            inputs, expected, actual = item.get("input", {}), item["expected"], item.get("actual", {})
             prepared.append({
-                "case_id": case_id,
-                "external_case_id": external_id,
-                "ordinal": ordinal,
-                "subject": str(item.get("subject", "unknown")),
-                "source_page": int(item["sourcePage"]),
-                "source_kind": source_kind,
-                "source_fingerprint": _canonical_hash(immutable_source),
-                "input_fingerprint": _canonical_hash(inputs),
-                "output_fingerprint": _canonical_hash(actual),
-                "source_json": source_part,
-                "locator_json": locator,
-                "input_json": inputs,
-                "expected_json": expected,
-                "actual_json": actual,
-                "record_version": 1,
-                "review_status": (
-                    "pending_human_review"
-                    if source_part.get("assetVerification") == "server_hash_verified"
-                    else "pending_source_verification"
-                ),
-                "counted": False,
-                "created_at": timestamp,
+                "case_id": uuid.uuid4().hex, "package_id": package_id, "external_case_id": external_id,
+                "ordinal": ordinal, "subject": str(item.get("subject", "unknown")),
+                "source_page": int(item["sourcePage"]), "source_kind": source_kind,
+                "source_fingerprint": _canonical_hash({"source": source_part, "sourcePage": item["sourcePage"], "sourceLocator": locator}),
+                "input_fingerprint": _canonical_hash(inputs), "output_fingerprint": _canonical_hash(actual),
+                "source_json": source_part, "locator_json": locator, "input_json": inputs,
+                "expected_json": expected, "actual_json": actual, "record_version": 1,
+                "review_status": "pending_human_review" if source_part.get("assetVerification") == "server_hash_verified" else "pending_source_verification",
+                "counted": False, "created_at": timestamp,
             })
         with self.atomic() as connection:
             connection.execute(quality_review_packages.insert().values(
-                package_id=package_id, title=title, source_kind=source_kind,
-                source_json=source, created_by=actor_id,
-                created_by_identity_verified=actor_identity_verified, created_at=timestamp,
+                package_id=package_id, title=title, source_kind=source_kind, source_json=source,
+                created_by=actor_id, created_by_identity_verified=actor_identity_verified, created_at=timestamp,
             ))
             for values in prepared:
-                values["package_id"] = package_id
                 connection.execute(quality_review_cases.insert().values(**values))
-                revision_values = {key: values[key] for key in (
-                    "case_id", "record_version", "source_fingerprint", "input_fingerprint", "output_fingerprint",
-                    "source_json", "locator_json", "input_json", "expected_json", "actual_json", "created_at",
-                )}
-                revision_values.update({
-                    "created_by": actor_id,
-                    "created_by_identity_verified": actor_identity_verified,
-                })
-                connection.execute(quality_review_case_revisions.insert().values(**revision_values))
+                connection.execute(quality_review_case_revisions.insert().values(
+                    **{k: values[k] for k in _REVISION_KEYS},
+                    created_by=actor_id, created_by_identity_verified=actor_identity_verified,
+                ))
         package = self.get_package(package_id)
         if package is None:
             raise RuntimeError("持久化的复核包未能重新读取")
@@ -213,27 +181,17 @@ class QualityReviewStore(DatabaseStore):
 
     def list_packages(self) -> list[dict[str, Any]]:
         with self.read_connection() as connection:
-            rows = connection.execute(
-                select(quality_review_packages).order_by(quality_review_packages.c.created_at.desc())
-            ).mappings().all()
-            counts = connection.execute(select(
-                quality_review_cases.c.package_id,
-                quality_review_cases.c.review_status,
-            )).all()
+            rows = connection.execute(select(quality_review_packages).order_by(quality_review_packages.c.created_at.desc())).mappings().all()
+            counts = connection.execute(select(quality_review_cases.c.package_id, quality_review_cases.c.review_status)).all()
         by_package: dict[str, dict[str, int]] = {}
         for package_id, status in counts:
-            record = by_package.setdefault(package_id, {"cases": 0, "pending": 0, "reviewed": 0})
-            record["cases"] += 1
-            if status in {"pending_source_verification", "pending_human_review", "decision_recorded_pending_source"}:
-                record["pending"] += 1
-            else:
-                record["reviewed"] += 1
-        return [{
-            "packageId": row["package_id"], "title": row["title"], "sourceKind": row["source_kind"],
-            "source": decode_json(row["source_json"]), "createdBy": row["created_by"],
-            "createdByIdentityVerified": row["created_by_identity_verified"], "createdAt": row["created_at"],
-            **by_package.get(row["package_id"], {"cases": 0, "pending": 0, "reviewed": 0}),
-        } for row in rows]
+            rec = by_package.setdefault(package_id, {"cases": 0, "pending": 0, "reviewed": 0})
+            rec["cases"] += 1
+            rec["pending" if status in _PENDING_STATUSES else "reviewed"] += 1
+        return [
+            {**row_to_camel(row, json_cols=("source_json",)), **by_package.get(row["package_id"], {"cases": 0, "pending": 0, "reviewed": 0})}
+            for row in rows
+        ]
 
     def list_cases(self, package_id: str) -> dict[str, Any]:
         package = self.get_package(package_id)
@@ -246,66 +204,52 @@ class QualityReviewStore(DatabaseStore):
         return {"package": package, "items": [self._case_summary(row) for row in rows]}
 
     def list_inbox_cases(self) -> list[dict[str, Any]]:
-        """Read case summaries and immutable source snapshots for server-side linking."""
         with self.read_connection() as connection:
             rows = connection.execute(
-                select(
-                    quality_review_cases,
-                    quality_review_packages.c.title.label("package_title"),
-                )
-                .join(
-                    quality_review_packages,
-                    quality_review_packages.c.package_id == quality_review_cases.c.package_id,
-                )
+                select(quality_review_cases, quality_review_packages.c.title.label("package_title"))
+                .join(quality_review_packages, quality_review_packages.c.package_id == quality_review_cases.c.package_id)
                 .order_by(quality_review_cases.c.created_at, quality_review_cases.c.ordinal)
             ).mappings().all()
-        return [
-            {
-                **self._case_summary(row),
-                "source": decode_json(row["source_json"]),
-                "packageTitle": row["package_title"],
-            }
-            for row in rows
-        ]
+        return [{**self._case_summary(row), "source": decode_json(row["source_json"]), "packageTitle": row["package_title"]} for row in rows]
 
     def get_package(self, package_id: str) -> dict[str, Any] | None:
         with self.read_connection() as connection:
             row = connection.execute(select(quality_review_packages).where(
                 quality_review_packages.c.package_id == package_id,
             )).mappings().first()
-        if row is None:
-            return None
-        return {"packageId": row["package_id"], "title": row["title"], "sourceKind": row["source_kind"],
-                "source": decode_json(row["source_json"]), "createdBy": row["created_by"],
-                "createdByIdentityVerified": row["created_by_identity_verified"], "createdAt": row["created_at"]}
+        return row_to_camel(row, json_cols=("source_json",)) if row is not None else None
 
     def get_case(self, case_id: str) -> dict[str, Any] | None:
         with self.read_connection() as connection:
-            row = connection.execute(select(quality_review_cases).where(
-                quality_review_cases.c.case_id == case_id,
+            row = connection.execute(select(quality_review_cases).where(quality_review_cases.c.case_id == case_id)).mappings().first()
+            if row is None:
+                return None
+            package = connection.execute(select(quality_review_packages).where(
+                quality_review_packages.c.package_id == row["package_id"],
             )).mappings().first()
+            if package is None:
+                return None
             reviews = connection.execute(select(quality_review_decisions).where(
                 quality_review_decisions.c.case_id == case_id,
             ).order_by(quality_review_decisions.c.created_at)).mappings().all()
-        if row is None:
-            return None
-        package = self.get_package(row["package_id"])
-        if package is None:
-            return None
-        with self.read_connection() as connection:
             revisions = connection.execute(select(quality_review_case_revisions).where(
                 quality_review_case_revisions.c.case_id == case_id,
             ).order_by(quality_review_case_revisions.c.record_version)).mappings().all()
-        return {**self._case_summary(row),
-                "source": decode_json(row["source_json"]), "sourceLocator": decode_json(row["locator_json"]),
-                "input": decode_json(row["input_json"]), "expected": decode_json(row["expected_json"]),
-                "actual": decode_json(row["actual_json"]),
-                "createdBy": package["createdBy"],
-                "createdByIdentityVerified": package["createdByIdentityVerified"],
-                "revisions": [self._revision_summary(revision) for revision in revisions],
-                "decisions": [self._decision_summary(review) for review in reviews]}
+        return {
+            **self._case_summary(row),
+            "source": decode_json(row["source_json"]), "sourceLocator": decode_json(row["locator_json"]),
+            "input": decode_json(row["input_json"]), "expected": decode_json(row["expected_json"]),
+            "actual": decode_json(row["actual_json"]),
+            "createdBy": package["created_by"], "createdByIdentityVerified": package["created_by_identity_verified"],
+            "revisions": [self._revision_summary(r) for r in revisions],
+            "decisions": [self._decision_summary(r) for r in reviews],
+        }
 
-    def decide(self, *, case_id: str, expected_record_version: int, actor: dict[str, Any], decision: str, rationale: str, verified_quote: str, claimed_quote: str = "", source_verification: dict[str, Any] | None = None, now: float | None = None) -> dict[str, Any]:
+    def decide(
+        self, *, case_id: str, expected_record_version: int, actor: dict[str, Any], decision: str,
+        rationale: str, verified_quote: str, claimed_quote: str = "",
+        source_verification: dict[str, Any] | None = None, now: float | None = None,
+    ) -> dict[str, Any]:
         timestamp = time.time() if now is None else now
         with self.atomic() as connection:
             row = connection.execute(select(quality_review_cases).where(
@@ -315,44 +259,37 @@ class QualityReviewStore(DatabaseStore):
                 raise LookupError("复核案例不存在")
             if row["record_version"] != expected_record_version:
                 raise ValueError("案例版本已变化，请重新打开后再提交决定")
-            source_verified = source_verification is not None or row["source_verified_at"] is not None
-            stage = "final" if source_verified else "provisional"
-            values = {
-                "review_id": uuid.uuid4().hex, "case_id": case_id,
-                "reviewed_record_version": expected_record_version,
-                "decision_stage": stage,
-                "source_fingerprint": row["source_fingerprint"],
-                "input_fingerprint": row["input_fingerprint"],
-                "output_fingerprint": row["output_fingerprint"],
-                "actor_id": actor["actorId"], "actor_kind": actor["actorKind"],
-                "identity_verified": actor["identityVerified"], "display_name": actor["displayName"],
-                "decision": decision, "rationale": rationale, "verified_quote": verified_quote,
-                "claimed_quote": claimed_quote,
-                "created_at": timestamp,
-            }
-            connection.execute(quality_review_decisions.insert().values(**values))
+            stage = "final" if (source_verification is not None or row["source_verified_at"] is not None) else "provisional"
+            connection.execute(quality_review_decisions.insert().values(
+                review_id=uuid.uuid4().hex, case_id=case_id, reviewed_record_version=expected_record_version,
+                decision_stage=stage, source_fingerprint=row["source_fingerprint"],
+                input_fingerprint=row["input_fingerprint"], output_fingerprint=row["output_fingerprint"],
+                actor_id=actor["actorId"], actor_kind=actor["actorKind"],
+                identity_verified=actor["identityVerified"], display_name=actor["displayName"],
+                decision=decision, rationale=rationale, verified_quote=verified_quote,
+                claimed_quote=claimed_quote, created_at=timestamp,
+            ))
             next_status = (
                 {"accepted": "human_accepted", "rejected": "human_rejected", "needs_changes": "needs_changes"}[decision]
                 if stage == "final" else "decision_recorded_pending_source"
             )
-            # Multiple independent actors can review the same frozen version.
-            # The unique actor/version constraint blocks duplicate decisions from
-            # one actor; only an explicit revision advances record_version.
-            case_updates: dict[str, Any] = {"review_status": next_status}
+            updates: dict[str, Any] = {"review_status": next_status}
             if source_verification is not None:
-                case_updates.update({
-                    "source_verified_at": timestamp,
-                    "source_verified_hash": source_verification["sourceFingerprint"],
-                    "source_verified_quote": source_verification["quote"],
-                })
+                updates.update(
+                    source_verified_at=timestamp,
+                    source_verified_hash=source_verification["sourceFingerprint"],
+                    source_verified_quote=source_verification["quote"],
+                )
             connection.execute(quality_review_cases.update().where(
                 quality_review_cases.c.case_id == case_id,
                 quality_review_cases.c.record_version == expected_record_version,
-            ).values(**case_updates))
+            ).values(**updates))
         return self.get_case(case_id)  # type: ignore[return-value]
 
-    def revise_case(self, *, case_id: str, expected_record_version: int, input_value: dict[str, Any], expected: dict[str, Any], actual: dict[str, Any], actor: dict[str, Any], now: float | None = None) -> dict[str, Any]:
-        """Append a new immutable output/input snapshot and reopen that case version."""
+    def revise_case(
+        self, *, case_id: str, expected_record_version: int, input_value: dict[str, Any],
+        expected: dict[str, Any], actual: dict[str, Any], actor: dict[str, Any], now: float | None = None,
+    ) -> dict[str, Any]:
         timestamp = time.time() if now is None else now
         with self.atomic() as connection:
             row = connection.execute(select(quality_review_cases).where(
@@ -363,43 +300,24 @@ class QualityReviewStore(DatabaseStore):
             if row["record_version"] != expected_record_version:
                 raise ValueError("案例版本已变化，请重新打开后再修订")
             next_version = expected_record_version + 1
-            input_fingerprint = _canonical_hash(input_value)
-            output_fingerprint = _canonical_hash(actual)
-            expected_fingerprint = _canonical_hash(expected)
-            if (
-                input_fingerprint == row["input_fingerprint"]
-                and output_fingerprint == row["output_fingerprint"]
-                and expected_fingerprint == _canonical_hash(decode_json(row["expected_json"]))
-            ):
+            input_fp, output_fp, expected_fp = _canonical_hash(input_value), _canonical_hash(actual), _canonical_hash(expected)
+            if (input_fp == row["input_fingerprint"] and output_fp == row["output_fingerprint"]
+                    and expected_fp == _canonical_hash(decode_json(row["expected_json"]))):
                 raise ValueError("修订内容与当前版本相同")
             review_status = "pending_human_review" if row["source_verified_at"] is not None else "pending_source_verification"
-            revision = {
-                "case_id": case_id,
-                "record_version": next_version,
-                "source_fingerprint": row["source_fingerprint"],
-                "input_fingerprint": input_fingerprint,
-                "output_fingerprint": output_fingerprint,
-                "source_json": decode_json(row["source_json"]),
-                "locator_json": decode_json(row["locator_json"]),
-                "input_json": input_value,
-                "expected_json": expected,
-                "actual_json": actual,
-                "created_by": actor["actorId"],
-                "created_by_identity_verified": actor["identityVerified"],
-                "created_at": timestamp,
-            }
-            connection.execute(quality_review_case_revisions.insert().values(**revision))
+            connection.execute(quality_review_case_revisions.insert().values(
+                case_id=case_id, record_version=next_version, source_fingerprint=row["source_fingerprint"],
+                input_fingerprint=input_fp, output_fingerprint=output_fp,
+                source_json=decode_json(row["source_json"]), locator_json=decode_json(row["locator_json"]),
+                input_json=input_value, expected_json=expected, actual_json=actual,
+                created_by=actor["actorId"], created_by_identity_verified=actor["identityVerified"], created_at=timestamp,
+            ))
             connection.execute(quality_review_cases.update().where(
                 quality_review_cases.c.case_id == case_id,
                 quality_review_cases.c.record_version == expected_record_version,
             ).values(
-                input_fingerprint=input_fingerprint,
-                output_fingerprint=output_fingerprint,
-                input_json=input_value,
-                expected_json=expected,
-                actual_json=actual,
-                record_version=next_version,
-                review_status=review_status,
+                input_fingerprint=input_fp, output_fingerprint=output_fp, input_json=input_value,
+                expected_json=expected, actual_json=actual, record_version=next_version, review_status=review_status,
             ))
         return self.get_case(case_id)  # type: ignore[return-value]
 
@@ -407,45 +325,30 @@ class QualityReviewStore(DatabaseStore):
     def _case_summary(row: Any) -> dict[str, Any]:
         source = decode_json(row["source_json"])
         asset_verified = source.get("assetVerification") == "server_hash_verified"
-        review_status = row["review_status"]
-        if review_status == "pending_source_verification" and asset_verified:
-            review_status = "pending_human_review"
-        return {"caseId": row["case_id"], "externalCaseId": row["external_case_id"],
-                "packageId": row["package_id"], "ordinal": row["ordinal"], "subject": row["subject"],
-                "sourcePage": row["source_page"], "sourceKind": row["source_kind"],
-                "sourceFingerprint": row["source_fingerprint"], "inputFingerprint": row["input_fingerprint"],
-                "outputFingerprint": row["output_fingerprint"], "recordVersion": row["record_version"],
-                "reviewStatus": review_status,
-                "sourceVerification": (
-                    "human_quote_verified" if row["source_verified_at"] is not None
-                    else "managed_asset_verified" if asset_verified
-                    else "pending_managed_asset"
-                ),
-                "assetVerification": "server_hash_verified" if asset_verified else "pending_managed_asset",
-                "sourceVerifiedAt": row["source_verified_at"], "sourceVerifiedHash": row["source_verified_hash"],
-                "counted": row["counted"]}
+        review_status = "pending_human_review" if (row["review_status"] == "pending_source_verification" and asset_verified) else row["review_status"]
+        return {
+            **row_to_camel(row, omit=(
+                "source_json", "locator_json", "input_json", "expected_json", "actual_json",
+                "source_verified_quote", "created_at", "package_title",
+            )),
+            "reviewStatus": review_status,
+            "sourceVerification": (
+                "human_quote_verified" if row["source_verified_at"] is not None
+                else "managed_asset_verified" if asset_verified else "pending_managed_asset"
+            ),
+            "assetVerification": "server_hash_verified" if asset_verified else "pending_managed_asset",
+        }
 
     @staticmethod
     def _revision_summary(row: Any) -> dict[str, Any]:
-        return {"recordVersion": row["record_version"],
-                "sourceFingerprint": row["source_fingerprint"], "inputFingerprint": row["input_fingerprint"],
-                "outputFingerprint": row["output_fingerprint"], "input": decode_json(row["input_json"]),
-                "expected": decode_json(row["expected_json"]), "actual": decode_json(row["actual_json"]),
-                "createdBy": row["created_by"],
-                "createdByIdentityVerified": row["created_by_identity_verified"],
-                "createdAt": row["created_at"]}
+        return row_to_camel(row, json_cols=("input_json", "expected_json", "actual_json"), omit=("case_id", "source_json", "locator_json"))
 
     @staticmethod
     def _decision_summary(row: Any) -> dict[str, Any]:
-        return {"reviewId": row["review_id"], "reviewedRecordVersion": row["reviewed_record_version"],
-                "stage": row["decision_stage"],
-                "sourceFingerprint": row["source_fingerprint"], "inputFingerprint": row["input_fingerprint"],
-                "outputFingerprint": row["output_fingerprint"], "actorId": row["actor_id"],
-                "actorKind": row["actor_kind"], "identityVerified": row["identity_verified"],
-                "displayName": row["display_name"], "decision": row["decision"],
-                "rationale": row["rationale"], "verifiedQuote": row["verified_quote"],
-                "claimedQuote": row["claimed_quote"],
-                "createdAt": row["created_at"]}
+        return row_to_camel(row, omit=("case_id",), rename={"decision_stage": "stage"})
 
 
-__all__ = ["QualityReviewStore", "quality_review_metadata", "quality_review_packages", "quality_review_cases", "quality_review_case_revisions", "quality_review_decisions"]
+__all__ = [
+    "QualityReviewStore", "quality_review_metadata", "quality_review_packages",
+    "quality_review_cases", "quality_review_case_revisions", "quality_review_decisions",
+]

@@ -67,13 +67,25 @@ class EngineStoreMixin:
 class DatabaseStore(EngineStoreMixin):
     """统一管理 PostgreSQL Engine 和文件资产目录。"""
 
-    def __init__(self, database_url: str | None = None, data_root: str | Path | None = None) -> None:
-        self.database_url = resolve_database_url(database_url)
+    def __init__(
+        self,
+        database_url: str | None = None,
+        data_root: str | Path | None = None,
+        *,
+        engine: Engine | None = None,
+    ) -> None:
         configured_root = data_root or os.getenv("DOTTY_DATA_DIR")
         self.root = Path(configured_root).expanduser().resolve() if configured_root else Path(__file__).resolve().parents[3] / "data"
         self.upload_root = self.root / "uploads"
         self.upload_root.mkdir(parents=True, exist_ok=True)
-        self._init_engine_context(create_engine(self.database_url, future=True, pool_pre_ping=True))
+        if engine is not None:
+            self.database_url = str(engine.url)
+            self._owns_engine = False
+            self._init_engine_context(engine)
+        else:
+            self.database_url = resolve_database_url(database_url)
+            self._owns_engine = True
+            self._init_engine_context(create_engine(self.database_url, future=True, pool_pre_ping=True))
 
     @property
     def backend(self) -> str:
@@ -100,4 +112,5 @@ class DatabaseStore(EngineStoreMixin):
         return schema_report(self.engine, require_version=True)
 
     def close(self) -> None:
-        self.engine.dispose()
+        if self._owns_engine:
+            self.engine.dispose()
