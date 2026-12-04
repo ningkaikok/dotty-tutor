@@ -1,23 +1,8 @@
 import type { LearningProgress, ReviewTask, StructuredAnswerInput } from "../types/review";
-import { parse } from "./client";
+import { apiGet, apiSend, qs } from "./client";
 import { currentLearnerId } from "./identity";
 
-export async function loadReviews(): Promise<{ items: ReviewTask[]; serverTime: number }> {
-  return parse(await fetch(`/api/reviews?learnerId=${encodeURIComponent(currentLearnerId())}`, { cache: "no-store" }));
-}
-
-export async function loadLearningProgress(): Promise<LearningProgress> {
-  return parse(await fetch(`/api/progress?learnerId=${encodeURIComponent(currentLearnerId())}`, { cache: "no-store" }));
-}
-
-export async function startReview(taskId: string): Promise<ReviewTask> {
-  return parse(await fetch(`/api/reviews/${taskId}/start`, { method: "POST" }));
-}
-
-export async function answerReview(taskId: string, input: StructuredAnswerInput): Promise<ReviewTask> {
-  return parse(await fetch(`/api/reviews/${taskId}/answer`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  }));
-}
+export const loadReviews = () => apiGet<{ items: ReviewTask[]; serverTime: number }>(`/api/reviews${qs({ learnerId: currentLearnerId() })}`);
+export const loadLearningProgress = () => apiGet<LearningProgress>(`/api/progress${qs({ learnerId: currentLearnerId() })}`);
+export const startReview = (taskId: string) => apiSend<ReviewTask>("POST", `/api/reviews/${taskId}/start`);
+export const answerReview = (taskId: string, input: StructuredAnswerInput) => apiSend<ReviewTask>("POST", `/api/reviews/${taskId}/answer`, input);

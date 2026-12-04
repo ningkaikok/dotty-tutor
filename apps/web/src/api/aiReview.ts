@@ -1,26 +1,19 @@
-import { parse } from "./client";
+import { apiGet, apiSend, enc } from "./client";
 import type { components } from "../types/generated/api";
 
-/** Advisory AI pre-review: these calls never approve pages or decide source cases. */
 export type CoursewareAiReviewStatus = components["schemas"]["CoursewareAiReviewStatus"];
 export type CoursewareAiReviewStart = components["schemas"]["CoursewareAiReviewStart"];
 export type AiPageReview = components["schemas"]["AiPageReview"];
 export type SourceCaseAiOpinion = components["schemas"]["SourceCaseAiOpinion"];
 
-const json = (body: unknown): RequestInit => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+export const loadCoursewareAiReview = (coursewareId: string, signal?: AbortSignal) =>
+  apiGet<CoursewareAiReviewStatus>(`/api/courseware/${enc(coursewareId)}/ai-review`, signal);
 
-export async function loadCoursewareAiReview(coursewareId: string, signal?: AbortSignal): Promise<CoursewareAiReviewStatus> {
-  return parse(await fetch(`/api/courseware/${encodeURIComponent(coursewareId)}/ai-review`, { cache: "no-store", signal }));
-}
+export const startCoursewareAiReview = (coursewareId: string, expectedRecordVersion: number) =>
+  apiSend<CoursewareAiReviewStart>("POST", `/api/courseware/${enc(coursewareId)}/ai-review`, { expectedRecordVersion });
 
-export async function startCoursewareAiReview(coursewareId: string, expectedRecordVersion: number): Promise<CoursewareAiReviewStart> {
-  return parse(await fetch(`/api/courseware/${encodeURIComponent(coursewareId)}/ai-review`, json({ expectedRecordVersion })));
-}
+export const loadSourceCaseAiOpinion = (caseId: string, signal?: AbortSignal) =>
+  apiGet<SourceCaseAiOpinion>(`/api/quality-review/cases/${enc(caseId)}/ai-opinion`, signal);
 
-export async function loadSourceCaseAiOpinion(caseId: string, signal?: AbortSignal): Promise<SourceCaseAiOpinion> {
-  return parse(await fetch(`/api/quality-review/cases/${encodeURIComponent(caseId)}/ai-opinion`, { cache: "no-store", signal }));
-}
-
-export async function requestSourceCaseAiOpinion(caseId: string, expectedRecordVersion: number): Promise<SourceCaseAiOpinion> {
-  return parse(await fetch(`/api/quality-review/cases/${encodeURIComponent(caseId)}/ai-opinion`, json({ expectedRecordVersion })));
-}
+export const requestSourceCaseAiOpinion = (caseId: string, expectedRecordVersion: number) =>
+  apiSend<SourceCaseAiOpinion>("POST", `/api/quality-review/cases/${enc(caseId)}/ai-opinion`, { expectedRecordVersion });
