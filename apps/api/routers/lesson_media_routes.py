@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
 
 from application.services.quality_review import quality_review_actor
@@ -26,15 +26,10 @@ def build_lesson_media_router(service: Any) -> APIRouter:
     teacher = APIRouter(prefix="/api/lesson-media")
     learner = APIRouter(prefix="/api/chapters")
 
+    from routers._common import http_call
+
     def call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        try:
-            return fn(*args, **kwargs)
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-        except PermissionError as error:
-            raise HTTPException(status_code=401, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        return http_call(fn, *args, permission_status=401, **kwargs)
 
     def actor(request: Request, display_name: str | None = None) -> dict[str, Any]:
         return call(quality_review_actor, request, display_name=display_name or "")

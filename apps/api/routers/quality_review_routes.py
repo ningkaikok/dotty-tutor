@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse
-from sqlalchemy.exc import IntegrityError
 
 from application.services.quality_review import quality_review_actor
 from domain.contracts.quality_review import (
@@ -20,17 +19,10 @@ from domain.contracts.quality_review import (
 def build_quality_review_router(service: Any) -> APIRouter:
     router = APIRouter(prefix="/api/quality-reviews", tags=["quality-reviews"])
 
-    def call(fn, *args, **kwargs):
-        try:
-            return fn(*args, **kwargs)
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-        except PermissionError as error:
-            raise HTTPException(status_code=401, detail=str(error)) from error
-        except IntegrityError as error:
-            raise HTTPException(status_code=409, detail="当前用户已对该版本提交过决定") from error
-        except ValueError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+    from routers._common import http_call
+
+    def call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        return http_call(fn, *args, permission_status=401, integrity_detail="当前用户已对该版本提交过决定", **kwargs)
 
     @router.post("/packages", status_code=201)
     def import_package(request: Request, payload: QualityReviewPackageImport) -> dict[str, Any]:

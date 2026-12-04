@@ -15,6 +15,7 @@ def http_call(
     *args: Any,
     permission_status: int = 403,
     integrity_detail: str | None = None,
+    runtime_error_status: int | None = None,
     **kwargs: Any,
 ) -> Any:
     try:
@@ -29,6 +30,10 @@ def http_call(
         raise HTTPException(status_code=409, detail=integrity_detail) from error
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    except RuntimeError as error:
+        if runtime_error_status is None:
+            raise
+        raise HTTPException(status_code=runtime_error_status, detail=str(error)) from error
 
 
 def teacher_actor_id(request: Request) -> str:
