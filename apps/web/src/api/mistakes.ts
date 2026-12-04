@@ -24,9 +24,10 @@ export const queueMistakeImport = (
 export const loadMistakeImportJob = (jobId: string) => apiGet<BackgroundJob<MistakeItem>>(`/api/jobs/${enc(jobId)}`);
 export const cancelMistakeImportJob = (jobId: string) => apiSend<BackgroundJob<MistakeItem>>("POST", `/api/jobs/${enc(jobId)}/cancel`);
 export const retryMistakeImportJob = (jobId: string) => apiSend<BackgroundJob<MistakeItem>>("POST", `/api/jobs/${enc(jobId)}/retry`);
-export const loadMistakes = (learnerId: string = currentLearnerId()) =>
-  apiGet<{ items: MistakeItem[] }>(`/api/mistakes${qs({ learnerId })}`).then((r) => r.items);
-export const loadMistake = (mistakeId: string) => apiGet<MistakeItem>(`/api/mistakes/${mistakeId}`);
+export const loadMistakes = (learnerId: string = currentLearnerId(), signal?: AbortSignal) =>
+  apiGet<{ items: MistakeItem[] }>(`/api/mistakes${qs({ learnerId })}`, signal).then((r) => r.items);
+export const loadMistake = (mistakeId: string, signal?: AbortSignal) =>
+  apiGet<MistakeItem>(`/api/mistakes/${enc(mistakeId)}`, signal);
 export const confirmMistake = (mistakeId: string, input: MistakeConfirmation) => apiSend<MistakeItem>("PATCH", `/api/mistakes/${mistakeId}`, input);
 export const archiveMistake = async (mistakeId: string): Promise<void> => {
   await apiSend<MistakeItem>("PATCH", `/api/mistakes/${mistakeId}/archive`, { archived: true });

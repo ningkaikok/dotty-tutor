@@ -78,6 +78,7 @@ class DatabaseStore(EngineStoreMixin):
         self.root = Path(configured_root).expanduser().resolve() if configured_root else Path(__file__).resolve().parents[3] / "data"
         self.upload_root = self.root / "uploads"
         self.upload_root.mkdir(parents=True, exist_ok=True)
+        self._file_assets: Any | None = None
         if engine is not None:
             self.database_url = str(engine.url)
             self._owns_engine = False
@@ -106,11 +107,22 @@ class DatabaseStore(EngineStoreMixin):
     def _ensure_initialized(self) -> None:
         return None
 
+    @property
+    def file_assets(self) -> Any:
+        """Return the managed-file adapter sharing this store's root and engine."""
+        if self._file_assets is None:
+            from infrastructure.files.file_storage import FileAssetStore
+
+            self._file_assets = FileAssetStore(engine=self.engine, data_root=self.root)
+        return self._file_assets
+
     def schema_status(self) -> dict[str, Any]:
         from persistence.migration_support import schema_report
 
         return schema_report(self.engine, require_version=True)
 
     def close(self) -> None:
+        if self._file_assets is not None:
+            self._file_assets.close()
         if self._owns_engine:
             self.engine.dispose()
