@@ -132,7 +132,6 @@ class VariationStore:
         model_run: dict[str, Any],
         attribution_source: str = "unknown",
     ) -> dict[str, Any]:
-        self._ensure_initialized()
         sequence = self.count_for_mistake(mistake_id) + 1
         now = time.time()
         variation_id = uuid.uuid4().hex
@@ -157,7 +156,6 @@ class VariationStore:
         return self.get(variation_id) or {}
 
     def get(self, variation_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(variation_exercises).where(
@@ -167,7 +165,6 @@ class VariationStore:
         return self._serialize(row) if row else None
 
     def list_for_mistake(self, mistake_id: str) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(variation_exercises)
@@ -177,7 +174,6 @@ class VariationStore:
         return [self._serialize(row) for row in rows]
 
     def count_for_mistake(self, mistake_id: str) -> int:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(variation_exercises.c.variation_id).where(
@@ -206,7 +202,6 @@ class VariationStore:
 
     def list_attempts(self, variation_id: str) -> list[dict[str, Any]]:
         """Return immutable submissions in the order they were accepted."""
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(variation_attempts)
@@ -216,7 +211,6 @@ class VariationStore:
         return [self._serialize_attempt(row) for row in rows]
 
     def get_attempt(self, attempt_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(variation_attempts).where(
@@ -243,7 +237,6 @@ class VariationStore:
         latest-state projection for existing clients.  A correct projection is
         terminal, while an incorrect projection remains retryable.
         """
-        self._ensure_initialized()
         stable_attempt_id = attempt_id or uuid.uuid4().hex
         timestamp = created_at or time.time()
         evidence = evaluation_evidence or {}

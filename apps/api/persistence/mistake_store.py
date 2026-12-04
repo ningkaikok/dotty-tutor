@@ -153,7 +153,6 @@ class MistakeStore:
         return directory
 
     def create(self, item: dict[str, Any]) -> dict[str, Any]:
-        self._ensure_initialized()
         values = {
             "mistake_id": item["mistakeId"],
             "learner_id": item.get("learnerId", DEMO_LEARNER_ID),
@@ -205,7 +204,6 @@ class MistakeStore:
         predicate prevents cleanup from deleting a later, unrelated record that
         reused the same stable capture-derived id.
         """
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             result = connection.execute(
                 delete(mistake_items).where(
@@ -230,7 +228,6 @@ class MistakeStore:
         已发布试卷已经通过内容质量门禁，因此不需要再次进入 OCR 人工确认流程。稳定 ID
         由“学生 + 试卷 + 题目”生成：离线补传或网络重试只会更新同一条错题，不会重复计入。
         """
-        self._ensure_initialized()
         timestamp = recorded_at or time.time()
         payload = lesson.get("questionPayload") or {}
         question = payload.get("question") or {}
@@ -289,7 +286,6 @@ class MistakeStore:
         }
 
     def get(self, mistake_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(mistake_items).where(mistake_items.c.mistake_id == mistake_id)
@@ -319,7 +315,6 @@ class MistakeStore:
         usable category, so keeping it would make “not classified” look like a
         real historical attribution on the next turn.
         """
-        self._ensure_initialized()
         current = self.get(mistake_id)
         if not current:
             return None
@@ -353,7 +348,6 @@ class MistakeStore:
         return self.get(mistake_id)
 
     def list(self, learner_id: str, *, include_archived: bool = False) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         query = select(mistake_items).where(mistake_items.c.learner_id == learner_id)
         if not include_archived:
             query = query.where(mistake_items.c.status != "archived")
@@ -363,7 +357,6 @@ class MistakeStore:
         return [self._serialize(row) for row in rows]
 
     def confirm(self, mistake_id: str, confirmation: dict[str, Any], *, confirmed_at: float | None = None) -> dict[str, Any] | None:
-        self._ensure_initialized()
         current = self.get(mistake_id)
         if not current:
             return None
@@ -418,7 +411,6 @@ class MistakeStore:
 
     def list_attributions(self, mistake_id: str) -> list[dict[str, Any]]:
         """Return attribution history in append order for internal consumers."""
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(mistake_attributions)
@@ -432,7 +424,6 @@ class MistakeStore:
 
     def latest_attribution(self, mistake_id: str) -> dict[str, Any] | None:
         """Return the latest attribution that has been explicitly accepted."""
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(mistake_attributions)
@@ -450,7 +441,6 @@ class MistakeStore:
         return self._serialize_attribution(row) if row else None
 
     def set_archived(self, mistake_id: str, archived: bool) -> dict[str, Any] | None:
-        self._ensure_initialized()
         current = self.get(mistake_id)
         if not current:
             return None
@@ -470,7 +460,6 @@ class MistakeStore:
         that policy is derived from immutable variation attempts in the
         practice route. Keeping the transition here makes the write explicit.
         """
-        self._ensure_initialized()
         current = self.get(mistake_id)
         if not current:
             return None

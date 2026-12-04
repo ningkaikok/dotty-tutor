@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import copy
 import time
-from contextlib import contextmanager
-from contextvars import ContextVar
-from typing import Any, Iterator
+from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
@@ -27,6 +25,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.engine import Connection, Engine
 
 from domain.courseware.batches import active_plan_versions
+from persistence.base import EngineStoreMixin
 from persistence.database import decode_json
 from persistence.schema import json_document
 
@@ -95,21 +94,13 @@ class CoursewareStaleExecution(ValueError):
     """A worker lost its claim or the source/document changed before checkpoint."""
 
 
-class CoursewareStore:
+class CoursewareStore(EngineStoreMixin):
     """Use the application's existing engine and transaction for all courseware state."""
 
     def __init__(self, *, engine: Engine) -> None:
-        self.engine = engine
-        self._active_connection: ContextVar[Connection | None] = ContextVar(
-            f"courseware_connection_{id(self)}", default=None,
-        )
+        self._init_engine_context(engine, "courseware")
 
     def with_automation_status(self, document: dict[str, Any]) -> dict[str, Any]:
-        """Project terminal jobs as exceptions, including lease loss and cancellation.
-
-        Do not rewrite the document: retrying the same failed job must retain its
-        frozen input version and resume from its exact-input checkpoints.
-        """
         state = document.get("automation")
         if not state or state.get("status") not in {"generating", "checking", "repairing"}:
             return document
@@ -123,33 +114,13 @@ class CoursewareStore:
         if row and row["status"] in {"failed", "cancelled"}:
             result = copy.deepcopy(document)
             error = decode_json(row["last_error_json"]) or {}
-            result["automation"].update(status="needs_attention", jobId=job_id,
+            result["automation"].update(
+                status="needs_attention", jobId=job_id,
                 message=str(error.get("message") or "自动制作已取消，可重新制作或手动编辑。")[:1000],
-                retryable=row["status"] == "failed")
+                retryable=row["status"] == "failed",
+            )
             return result
         return document
-
-    @contextmanager
-    def atomic(self) -> Iterator[Connection]:
-        active = self._active_connection.get()
-        if active is not None:
-            yield active
-            return
-        with self.engine.begin() as connection:
-            token = self._active_connection.set(connection)
-            try:
-                yield connection
-            finally:
-                self._active_connection.reset(token)
-
-    @contextmanager
-    def read_connection(self) -> Iterator[Connection]:
-        active = self._active_connection.get()
-        if active is not None:
-            yield active
-        else:
-            with self.engine.connect() as connection:
-                yield connection
 
     @staticmethod
     def _record(row: Any) -> dict[str, Any] | None:
@@ -164,9 +135,7 @@ class CoursewareStore:
     def load_record(self, record_id: str, *, lock: bool = False) -> dict[str, Any] | None:
         with self.read_connection() as connection:
             query = select(courseware_records).where(courseware_records.c.record_id == record_id)
-            if lock:
-                query = query.with_for_update()
-            row = connection.execute(query).mappings().first()
+            row = connection.execute(query.with_for_update() if lock else query).mappings().first()
         return self._record(row)
 
     def load_plan(self, chapter_id: str, *, lock: bool = False) -> dict[str, Any] | None:
@@ -184,12 +153,7 @@ class CoursewareStore:
             if not include_deleted:
                 query = query.where(courseware_records.c.deleted_at.is_(None))
             rows = connection.execute(query).mappings().all()
-        records: list[dict[str, Any]] = []
-        for row in rows:
-            record = self._record(row)
-            if record is not None:
-                records.append(record)
-        return records
+        return [r for row in rows if (r := self._record(row)) is not None]
 
     def save_record(
         self,
@@ -216,20 +180,19 @@ class CoursewareStore:
                     deleted_at=deleted_at, connection=active,
                 )
         row = target.execute(
-            select(courseware_records.c.record_version).where(
-                courseware_records.c.record_id == record_id,
-            ).with_for_update()
+            select(courseware_records.c.record_version).where(courseware_records.c.record_id == record_id).with_for_update()
         ).scalar_one_or_none()
+        common = dict(
+            record_type=record_type, chapter_id=chapter_id, courseware_id=courseware_id,
+            source_revision_id=source_revision_id, status=status, record_json=payload,
+            deleted_at=deleted_at, updated_at=timestamp,
+        )
         if row is None:
             if expected_version not in (None, 0):
                 raise ValueError("课件记录已变化，请刷新后重试")
-            version = 1
-            payload["recordVersion"] = version
+            payload["recordVersion"] = 1
             target.execute(courseware_records.insert().values(
-                record_id=record_id, record_type=record_type, chapter_id=chapter_id,
-                courseware_id=courseware_id, source_revision_id=source_revision_id,
-                status=status, record_json=payload, record_version=version,
-                deleted_at=deleted_at, created_at=timestamp, updated_at=timestamp,
+                record_id=record_id, record_version=1, created_at=timestamp, **common,
             ))
             return payload
         if expected_version is None or int(row) != expected_version:
@@ -239,11 +202,7 @@ class CoursewareStore:
         target.execute(courseware_records.update().where(
             courseware_records.c.record_id == record_id,
             courseware_records.c.record_version == expected_version,
-        ).values(
-            record_type=record_type, chapter_id=chapter_id, courseware_id=courseware_id,
-            source_revision_id=source_revision_id, status=status, record_json=payload,
-            record_version=version, deleted_at=deleted_at, updated_at=timestamp,
-        ))
+        ).values(record_version=version, **common))
         return payload
 
     def load_chapter(self, chapter_id: str, *, lock: bool = False) -> dict[str, Any] | None:
@@ -251,14 +210,93 @@ class CoursewareStore:
 
         with self.read_connection() as connection:
             query = select(chapter_records).where(chapter_records.c.chapter_id == chapter_id)
-            if lock:
-                query = query.with_for_update()
-            row = connection.execute(query).mappings().first()
+            row = connection.execute(query.with_for_update() if lock else query).mappings().first()
         if row is None:
             return None
         chapter = decode_json(row["chapter_json"])
         chapter["recordVersion"] = int(row["record_version"])
         return chapter
+
+    @staticmethod
+    def _active_job_where(background_jobs: Table, context: Any, now: float) -> tuple[Any, ...]:
+        return (
+            background_jobs.c.job_id == context.job_id,
+            background_jobs.c.status == "running",
+            background_jobs.c.lease_owner == context.worker_id,
+            background_jobs.c.attempt_count == context.attempt_count,
+            background_jobs.c.lease_expires_at > now,
+            background_jobs.c.cancel_requested.is_(False),
+        )
+
+    def _lock_leased_chapter(
+        self,
+        connection: Connection,
+        *,
+        context: Any,
+        chapter_id: str,
+        chapter_version: int,
+        source_revision_id: str,
+        now: float,
+        check_upload: bool = False,
+    ) -> dict[str, Any]:
+        from persistence.schema import background_jobs, chapter_records, upload_jobs
+
+        if connection.execute(select(background_jobs.c.job_id).where(
+            *self._active_job_where(background_jobs, context, now)
+        ).with_for_update()).scalar_one_or_none() is None:
+            raise CoursewareStaleExecution("课件生成任务租约已过期或已被接管")
+        chapter_row = connection.execute(select(chapter_records).where(
+            chapter_records.c.chapter_id == chapter_id,
+        ).with_for_update()).mappings().first()
+        if chapter_row is None:
+            raise CoursewareStaleExecution("教材章节不存在")
+        chapter = decode_json(chapter_row["chapter_json"])
+        revisions = chapter.get("sourceRevisions", [])
+        if (chapter.get("deletedAt") or int(chapter_row["record_version"]) != chapter_version
+                or not revisions or revisions[-1].get("sourceRevisionId") != source_revision_id):
+            raise CoursewareStaleExecution("教材章节或来源已变化，旧结果未写入")
+        if check_upload and (upload_id := revisions[-1].get("uploadId")):
+            status = connection.execute(select(upload_jobs.c.status).where(
+                upload_jobs.c.upload_id == upload_id,
+            ).with_for_update()).scalar_one_or_none()
+            if status in (None, "deleted"):
+                raise CoursewareStaleExecution("教材来源已删除，旧结果未写入")
+        return chapter
+
+    def _lock_leased_document(
+        self,
+        connection: Connection,
+        *,
+        context: Any,
+        chapter_id: str,
+        chapter_version: int,
+        source_revision_id: str,
+        plan_version: int,
+        courseware_id: str,
+        document_version: int,
+        now: float,
+        check_upload: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        chapter = self._lock_leased_chapter(
+            connection, context=context, chapter_id=chapter_id, chapter_version=chapter_version,
+            source_revision_id=source_revision_id, now=now, check_upload=check_upload,
+        )
+        plan_row = connection.execute(select(courseware_records).where(
+            courseware_records.c.record_id == f"plan:{chapter_id}",
+        ).with_for_update()).mappings().first()
+        if plan_row is None or plan_row["deleted_at"] is not None or plan_version not in active_plan_versions(
+            decode_json(plan_row["record_json"]), source_revision_id,
+        ):
+            raise CoursewareStaleExecution("课件规划已变化，旧结果未写入")
+        doc_row = connection.execute(select(courseware_records).where(
+            courseware_records.c.record_id == f"document:{courseware_id}",
+        ).with_for_update()).mappings().first()
+        if doc_row is None or doc_row["deleted_at"] is not None or int(doc_row["record_version"]) != document_version:
+            raise CoursewareStaleExecution("课件草稿已变化或已删除，旧结果未写入")
+        document = decode_json(doc_row["record_json"])
+        if document.get("sourceRevisionId") != source_revision_id or document.get("generationJobId") != context.job_id:
+            raise CoursewareStaleExecution("课件来源或生成任务已变化，旧结果未写入")
+        return chapter, document
 
     def checkpoint_is_current(
         self,
@@ -275,56 +313,11 @@ class CoursewareStore:
         plan_version: int,
         now: float,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        from persistence.schema import background_jobs, chapter_records
-
-        job = connection.execute(select(background_jobs).where(
-            background_jobs.c.job_id == context.job_id,
-            background_jobs.c.status == "running",
-            background_jobs.c.lease_owner == context.worker_id,
-            background_jobs.c.attempt_count == context.attempt_count,
-            background_jobs.c.lease_expires_at > now,
-            background_jobs.c.cancel_requested.is_(False),
-        ).with_for_update()).mappings().first()
-        if job is None:
-            raise CoursewareStaleExecution("课件生成租约已过期或已被接管")
-        chapter_row = connection.execute(select(chapter_records).where(
-            chapter_records.c.chapter_id == chapter_id,
-        ).with_for_update()).mappings().first()
-        if chapter_row is None:
-            raise CoursewareStaleExecution("教材章节不存在")
-        chapter = decode_json(chapter_row["chapter_json"])
-        if chapter.get("deletedAt") or int(chapter_row["record_version"]) != chapter_version:
-            raise CoursewareStaleExecution("教材章节已删除或发生修改，旧生成结果未写入")
-        revisions = chapter.get("sourceRevisions", [])
-        if not revisions or revisions[-1].get("sourceRevisionId") != source_revision_id:
-            raise CoursewareStaleExecution("教材来源修订已变化，旧生成结果未写入")
-        upload_id = revisions[-1].get("uploadId")
-        if upload_id:
-            from persistence.schema import upload_jobs
-
-            upload_status = connection.execute(select(upload_jobs.c.status).where(
-                upload_jobs.c.upload_id == upload_id,
-            ).with_for_update()).scalar_one_or_none()
-            if upload_status in (None, "deleted"):
-                raise CoursewareStaleExecution("教材来源已删除，旧生成结果未写入")
-        plan = connection.execute(select(courseware_records).where(
-            courseware_records.c.record_id == f"plan:{chapter_id}",
-        ).with_for_update()).mappings().first()
-        if plan is None or plan["deleted_at"] is not None:
-            raise CoursewareStaleExecution("课件规划不存在或已删除")
-        plan_payload = decode_json(plan["record_json"])
-        if plan_version not in active_plan_versions(plan_payload, source_revision_id):
-            raise CoursewareStaleExecution("课件规划已变化，旧页面生成结果未写入")
-        record = connection.execute(select(courseware_records).where(
-            courseware_records.c.record_id == f"document:{courseware_id}",
-        ).with_for_update()).mappings().first()
-        if record is None or record["deleted_at"] is not None:
-            raise CoursewareStaleExecution("课件已删除，旧生成结果未写入")
-        document = decode_json(record["record_json"])
-        if int(record["record_version"]) != document_version or document.get("sourceRevisionId") != source_revision_id:
-            raise CoursewareStaleExecution("课件版本或来源已变化，旧生成结果未写入")
-        if document.get("generationJobId") != context.job_id:
-            raise CoursewareStaleExecution("课件已绑定其他生成任务，旧结果未写入")
+        chapter, document = self._lock_leased_document(
+            connection, context=context, chapter_id=chapter_id, chapter_version=chapter_version,
+            source_revision_id=source_revision_id, plan_version=plan_version,
+            courseware_id=courseware_id, document_version=document_version, now=now, check_upload=True,
+        )
         page = next((item for item in document.get("pages", []) if item.get("pageId") == page_id), None)
         if page is None or int(page.get("version", 0)) != page_version:
             raise CoursewareStaleExecution("目标页面版本已变化，旧生成结果未写入")
@@ -341,52 +334,25 @@ class CoursewareStore:
         plan: dict[str, Any],
         now: float,
     ) -> dict[str, Any]:
-        """Commit a generated plan only while its exact claim and source remain current."""
-        from persistence.schema import background_jobs, chapter_records, upload_jobs
-
         with self.atomic() as connection:
-            job = connection.execute(select(background_jobs).where(
-                background_jobs.c.job_id == context.job_id,
-                background_jobs.c.status == "running",
-                background_jobs.c.lease_owner == context.worker_id,
-                background_jobs.c.attempt_count == context.attempt_count,
-                background_jobs.c.lease_expires_at > now,
-                background_jobs.c.cancel_requested.is_(False),
-            ).with_for_update()).first()
-            if job is None:
-                raise CoursewareStaleExecution("规划任务租约已过期或已被接管")
-            chapter_row = connection.execute(select(chapter_records).where(
-                chapter_records.c.chapter_id == chapter_id,
-            ).with_for_update()).mappings().first()
-            if chapter_row is None:
-                raise CoursewareStaleExecution("教材章节不存在")
-            chapter = decode_json(chapter_row["chapter_json"])
-            revisions = chapter.get("sourceRevisions", [])
-            if chapter.get("deletedAt") or int(chapter_row["record_version"]) != chapter_version:
-                raise CoursewareStaleExecution("章节已删除或发生变化，规划结果未写入")
-            if not revisions or revisions[-1].get("sourceRevisionId") != source_revision_id:
-                raise CoursewareStaleExecution("来源修订已变化，规划结果未写入")
-            upload_id = revisions[-1].get("uploadId")
-            if upload_id:
-                status = connection.execute(select(upload_jobs.c.status).where(
-                    upload_jobs.c.upload_id == upload_id,
-                ).with_for_update()).scalar_one_or_none()
-                if status in (None, "deleted"):
-                    raise CoursewareStaleExecution("教材来源已删除，规划结果未写入")
+            self._lock_leased_chapter(
+                connection, context=context, chapter_id=chapter_id, chapter_version=chapter_version,
+                source_revision_id=source_revision_id, now=now, check_upload=True,
+            )
             current = connection.execute(select(courseware_records).where(
                 courseware_records.c.record_id == f"plan:{chapter_id}",
             ).with_for_update()).mappings().first()
             if current is None or current["deleted_at"] is not None:
                 raise CoursewareStaleExecution("规划记录不存在或已删除")
             payload = decode_json(current["record_json"])
-            if int(current["record_version"]) != expected_plan_record_version:
-                raise CoursewareStaleExecution("规划已编辑，生成结果未写入")
-            if payload.get("generationJobId") != context.job_id:
-                raise CoursewareStaleExecution("规划已绑定其他生成任务，旧结果未写入")
-            plan["recordVersion"] = expected_plan_record_version
-            plan["generationStatus"] = "completed"
-            plan["updatedAt"] = now
-            plan["planVersion"] = int(payload.get("planVersion", 1))
+            if int(current["record_version"]) != expected_plan_record_version or payload.get("generationJobId") != context.job_id:
+                raise CoursewareStaleExecution("规划已编辑或已绑定其他生成任务，旧结果未写入")
+            plan.update(
+                recordVersion=expected_plan_record_version,
+                generationStatus="completed",
+                updatedAt=now,
+                planVersion=int(payload.get("planVersion", 1)),
+            )
             return self.save_record(
                 record_id=f"plan:{chapter_id}", record_type="plan", chapter_id=chapter_id,
                 courseware_id=None, source_revision_id=source_revision_id,
@@ -410,11 +376,10 @@ class CoursewareStore:
         progress: int,
         now: float,
     ) -> dict[str, Any]:
-        """Save one page and its worker progress in a single fenced transaction."""
         from persistence.schema import background_jobs
 
         with self.atomic() as connection:
-            chapter, document = self.checkpoint_is_current(
+            _, document = self.checkpoint_is_current(
                 connection, context=context, chapter_id=chapter_id,
                 chapter_version=chapter_version, source_revision_id=source_revision_id,
                 courseware_id=courseware_id, document_version=expected_document_version,
@@ -422,15 +387,13 @@ class CoursewareStore:
             )
             for index, item in enumerate(document["pages"]):
                 if item["pageId"] == page_id:
-                    generated_page["pageId"] = page_id
-                    generated_page["sectionId"] = item["sectionId"]
-                    generated_page["version"] = page_version + 1
-                    generated_page["generationStatus"] = "completed"
-                    generated_page["reviewStatus"] = "pending"
-                    generated_page["error"] = None
+                    generated_page.update(
+                        pageId=page_id, sectionId=item["sectionId"], version=page_version + 1,
+                        generationStatus="completed", reviewStatus="pending", error=None,
+                    )
                     document["pages"][index] = generated_page
                     break
-            else:  # Protected by checkpoint_is_current, kept explicit for corrupt JSON.
+            else:
                 raise CoursewareStaleExecution("目标页不在课件草稿中")
             document["generationStatus"] = "running"
             document["updatedAt"] = now
@@ -442,12 +405,7 @@ class CoursewareStore:
                 connection=connection,
             )
             changed = connection.execute(update(background_jobs).where(
-                background_jobs.c.job_id == context.job_id,
-                background_jobs.c.status == "running",
-                background_jobs.c.lease_owner == context.worker_id,
-                background_jobs.c.attempt_count == context.attempt_count,
-                background_jobs.c.lease_expires_at > now,
-                background_jobs.c.cancel_requested.is_(False),
+                *self._active_job_where(background_jobs, context, now)
             ).values(progress=max(10, min(progress, 95)), message=f"已完成页面 {page_id}"[:1000], updated_at=now))
             if changed.rowcount != 1:
                 raise CoursewareStaleExecution("页面检查点提交时任务租约已变化")
@@ -465,54 +423,18 @@ class CoursewareStore:
         expected_document_version: int,
         now: float,
     ) -> dict[str, Any]:
-        """Commit the final status only while the same leased source is current."""
-        from persistence.schema import background_jobs, chapter_records
-
         with self.atomic() as connection:
-            job = connection.execute(select(background_jobs.c.job_id).where(
-                background_jobs.c.job_id == context.job_id,
-                background_jobs.c.status == "running",
-                background_jobs.c.lease_owner == context.worker_id,
-                background_jobs.c.attempt_count == context.attempt_count,
-                background_jobs.c.lease_expires_at > now,
-                background_jobs.c.cancel_requested.is_(False),
-            ).with_for_update()).scalar_one_or_none()
-            if job is None:
-                raise CoursewareStaleExecution("课件生成任务租约已过期或已被接管")
-            chapter_row = connection.execute(select(chapter_records).where(
-                chapter_records.c.chapter_id == chapter_id,
-            ).with_for_update()).mappings().first()
-            if chapter_row is None:
-                raise CoursewareStaleExecution("教材章节不存在")
-            chapter = decode_json(chapter_row["chapter_json"])
-            revisions = chapter.get("sourceRevisions", [])
-            if (chapter.get("deletedAt") or int(chapter_row["record_version"]) != chapter_version
-                    or not revisions or revisions[-1].get("sourceRevisionId") != source_revision_id):
-                raise CoursewareStaleExecution("教材章节或来源已变化，课件结果未写入")
-            plan_row = connection.execute(select(courseware_records).where(
-                courseware_records.c.record_id == f"plan:{chapter_id}",
-            ).with_for_update()).mappings().first()
-            if plan_row is None or plan_version not in active_plan_versions(
-                decode_json(plan_row["record_json"]), source_revision_id,
-            ):
-                raise CoursewareStaleExecution("课件规划已变化，课件结果未写入")
-            row = connection.execute(select(courseware_records).where(
-                courseware_records.c.record_id == f"document:{courseware_id}",
-            ).with_for_update()).mappings().first()
-            if row is None or row["deleted_at"] is not None or int(row["record_version"]) != expected_document_version:
-                raise CoursewareStaleExecution("课件草稿已变化，课件结果未写入")
-            document = decode_json(row["record_json"])
-            if document.get("sourceRevisionId") != source_revision_id or document.get("planVersion") != plan_version:
+            _, document = self._lock_leased_document(
+                connection, context=context, chapter_id=chapter_id, chapter_version=chapter_version,
+                source_revision_id=source_revision_id, plan_version=plan_version,
+                courseware_id=courseware_id, document_version=expected_document_version, now=now,
+            )
+            if document.get("planVersion") != plan_version:
                 raise CoursewareStaleExecution("课件规划或来源已变化，课件结果未写入")
-            if document.get("generationJobId") != context.job_id:
-                raise CoursewareStaleExecution("课件已绑定其他生成任务，课件结果未写入")
-            if not document.get("pages") or any(page.get("generationStatus") != "completed" for page in document["pages"]):
+            if not document.get("pages") or any(p.get("generationStatus") != "completed" for p in document["pages"]):
                 raise CoursewareStaleExecution("仍有课件页面尚未完成生成")
             document["generationStatus"] = "completed"
-            document["reviewIssues"] = [
-                issue for issue in document.get("reviewIssues", [])
-                if issue.get("code") != "generation_failed"
-            ]
+            document["reviewIssues"] = [i for i in document.get("reviewIssues", []) if i.get("code") != "generation_failed"]
             document["updatedAt"] = now
             return self.save_record(
                 record_id=f"document:{courseware_id}", record_type="document",
@@ -536,56 +458,24 @@ class CoursewareStore:
         now: float,
         failed_page_id: str | None = None,
     ) -> dict[str, Any] | None:
-        """Record a retryable draft error only if this exact attempt still owns it."""
-        from persistence.schema import background_jobs, chapter_records
-
         with self.atomic() as connection:
-            job = connection.execute(select(background_jobs.c.job_id).where(
-                background_jobs.c.job_id == context.job_id,
-                background_jobs.c.status == "running",
-                background_jobs.c.lease_owner == context.worker_id,
-                background_jobs.c.attempt_count == context.attempt_count,
-                background_jobs.c.lease_expires_at > now,
-                background_jobs.c.cancel_requested.is_(False),
-            ).with_for_update()).scalar_one_or_none()
-            if job is None:
-                return None
-            chapter_row = connection.execute(select(chapter_records).where(
-                chapter_records.c.chapter_id == chapter_id,
-            ).with_for_update()).mappings().first()
-            if chapter_row is None:
-                return None
-            chapter = decode_json(chapter_row["chapter_json"])
-            revisions = chapter.get("sourceRevisions", [])
-            if (chapter.get("deletedAt") or int(chapter_row["record_version"]) != chapter_version
-                    or not revisions or revisions[-1].get("sourceRevisionId") != source_revision_id):
-                return None
-            plan_row = connection.execute(select(courseware_records.c.record_json).where(
-                courseware_records.c.record_id == f"plan:{chapter_id}",
-            ).with_for_update()).scalar_one_or_none()
-            if plan_row is None or plan_version not in active_plan_versions(decode_json(plan_row), source_revision_id):
-                return None
-            row = connection.execute(select(courseware_records).where(
-                courseware_records.c.record_id == f"document:{courseware_id}",
-            ).with_for_update()).mappings().first()
-            if row is None or row["deleted_at"] is not None or int(row["record_version"]) != expected_document_version:
-                return None
-            document = decode_json(row["record_json"])
-            if document.get("generationJobId") != context.job_id:
+            try:
+                _, document = self._lock_leased_document(
+                    connection, context=context, chapter_id=chapter_id, chapter_version=chapter_version,
+                    source_revision_id=source_revision_id, plan_version=plan_version,
+                    courseware_id=courseware_id, document_version=expected_document_version, now=now,
+                )
+            except CoursewareStaleExecution:
                 return None
             if failed_page_id:
-                failed_page = next((item for item in document.get("pages", [])
-                                    if item.get("pageId") == failed_page_id), None)
+                failed_page = next((i for i in document.get("pages", []) if i.get("pageId") == failed_page_id), None)
                 if failed_page and failed_page.get("generationStatus") != "completed":
                     failed_page["generationStatus"] = "failed"
                     failed_page["error"] = error[:1000]
             document["generationStatus"] = "partial" if any(
-                page.get("generationStatus") == "completed" for page in document.get("pages", [])
+                p.get("generationStatus") == "completed" for p in document.get("pages", [])
             ) else "failed"
-            document["reviewIssues"] = [
-                *document.get("reviewIssues", []),
-                {"code": "generation_failed", "message": error[:1000]},
-            ][-200:]
+            document["reviewIssues"] = [*document.get("reviewIssues", []), {"code": "generation_failed", "message": error[:1000]}][-200:]
             document["updatedAt"] = now
             return self.save_record(
                 record_id=f"document:{courseware_id}", record_type="document",
@@ -618,10 +508,8 @@ class CoursewareStore:
             "publicationId": row["publication_id"], "coursewareId": row["courseware_id"],
             "version": row["version"], "sourceRevisionId": row["source_revision_id"],
             "sourceTitle": row["source_title"], "sourceUrl": row["source_url"],
-            "attributionText": row["attribution_text"],
-            "distributionScope": row["distribution_scope"],
-            "snapshot": decode_json(row["snapshot_json"]),
-            "reviewRecords": decode_json(row["review_records_json"]),
+            "attributionText": row["attribution_text"], "distributionScope": row["distribution_scope"],
+            "snapshot": decode_json(row["snapshot_json"]), "reviewRecords": decode_json(row["review_records_json"]),
             "publishedAt": row["published_at"],
         }
 
@@ -644,21 +532,20 @@ class CoursewareStore:
         if target is None:
             with self.atomic() as active:
                 return self.save_attempt(value, connection=active)
-        statement = postgresql_insert(courseware_attempts).values(
+        target.execute(postgresql_insert(courseware_attempts).values(
             attempt_id=value["attemptId"], publication_id=value["publicationId"],
             courseware_id=value["coursewareId"], learner_id=value["learnerId"],
             activity_id=value["activityId"], command_id=value["commandId"],
             response_json=value["response"], assessment=value["assessment"],
             feedback=value["feedback"], created_at=value["createdAt"],
-        ).on_conflict_do_nothing(constraint="uq_courseware_attempt_command")
-        target.execute(statement)
+        ).on_conflict_do_nothing(constraint="uq_courseware_attempt_command"))
         existing = target.execute(select(courseware_attempts).where(
             courseware_attempts.c.publication_id == value["publicationId"],
             courseware_attempts.c.learner_id == value["learnerId"],
             courseware_attempts.c.command_id == value["commandId"],
         )).mappings().one()
         saved = self._attempt(existing)
-        if any(saved.get(key) != value.get(key) for key in ("activityId", "response", "assessment", "feedback")):
+        if any(saved.get(k) != value.get(k) for k in ("activityId", "response", "assessment", "feedback")):
             raise ValueError("commandId 已用于不同活动或答案")
         return saved
 

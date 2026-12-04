@@ -76,7 +76,6 @@ class TextbookStore(DatabaseStore):
         return value
 
     def save_job(self, job: dict[str, Any]) -> None:
-        self._ensure_initialized()
         result = job.get("result")
         import_id = result.get("importId") if isinstance(result, dict) else job.get("importId")
         now = time.time()
@@ -118,7 +117,6 @@ class TextbookStore(DatabaseStore):
             )
 
     def load_job(self, upload_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(upload_jobs).where(upload_jobs.c.upload_id == upload_id)
@@ -203,7 +201,6 @@ class TextbookStore(DatabaseStore):
         questions: list[tuple[str, dict[str, Any], list[dict[str, Any]]]],
     ) -> None:
         """Atomically insert or replace all generated questions in one call."""
-        self._ensure_initialized()
         now = time.time()
         with self.engine.begin() as connection:
             _upload, marker = lock_upload_for_legacy_write(connection, upload_id)
@@ -228,7 +225,6 @@ class TextbookStore(DatabaseStore):
 
     def list_imports(self) -> list[dict[str, Any]]:
         """Keep source metadata while counting only visible questions after withdrawal."""
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(
@@ -301,7 +297,6 @@ class TextbookStore(DatabaseStore):
         """Return an existing completed import with the same content hash."""
         if not import_id:
             return None
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             condition = [
                 upload_jobs.c.import_id == import_id,
@@ -321,7 +316,6 @@ class TextbookStore(DatabaseStore):
 
     def soft_delete_import(self, upload_id: str) -> bool:
         """Hide an import while retaining its generated data for recovery."""
-        self._ensure_initialized()
         now = time.time()
         with self.engine.begin() as connection:
             result = connection.execute(
@@ -336,7 +330,6 @@ class TextbookStore(DatabaseStore):
 
     def create_run_snapshot(self, snapshot: dict[str, Any]) -> dict[str, Any]:
         """Insert a frozen running config; duplicate run IDs are rejected."""
-        self._ensure_initialized()
         values = {
             "run_id": snapshot["runId"],
             "operation": snapshot["operation"],
@@ -371,7 +364,6 @@ class TextbookStore(DatabaseStore):
         """Finalize exactly one running run; its config is never updated."""
         if status not in {"succeeded", "failed"}:
             raise ValueError("运行只能从 running 结束为 succeeded 或 failed")
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             preview = connection.execute(select(
                 run_snapshots.c.target_upload_id,
@@ -390,7 +382,6 @@ class TextbookStore(DatabaseStore):
         return self.get_run_snapshot(run_id)  # type: ignore[return-value]
 
     def get_run_snapshot(self, run_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(run_snapshots).where(run_snapshots.c.run_id == run_id)
@@ -415,7 +406,6 @@ class TextbookStore(DatabaseStore):
         }
 
     def list_run_snapshots(self, *, upload_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         query = select(run_snapshots).order_by(run_snapshots.c.started_at.desc()).limit(min(limit, 200))
         if upload_id:
             query = query.where(run_snapshots.c.target_upload_id == upload_id)
@@ -436,7 +426,6 @@ class TextbookStore(DatabaseStore):
         revision_source: str = "model_generated",
     ) -> dict[str, Any]:
         """Append a revision and never update an existing payload."""
-        self._ensure_initialized()
         revision_id = uuid.uuid4().hex
         with self.engine.begin() as connection:
             _upload, marker = lock_upload_for_legacy_write(connection, upload_id)
@@ -506,7 +495,6 @@ class TextbookStore(DatabaseStore):
         upsert in this batch shares one transaction, so a failure in any row
         leaves all previous successful payloads and revision chains unchanged.
         """
-        self._ensure_initialized()
         if not questions:
             return []
         # Validate required materialized fields before opening the transaction;
@@ -582,7 +570,6 @@ class TextbookStore(DatabaseStore):
         return revisions
 
     def list_question_revisions(self, upload_id: str, source_question_key: str) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             marker = active_cleanup_snapshot(connection, upload_id)
             retired_revisions = tombstoned_ids(marker, "questionRevisionIds")
@@ -604,7 +591,6 @@ class TextbookStore(DatabaseStore):
 
     def get_current_question_revision_id(self, upload_id: str, source_question_key: str) -> str | None:
         """返回题目当前展示版本指向的 revision_id；从未创建过 revision 时为 None。"""
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             marker = active_cleanup_snapshot(connection, upload_id)
             if source_question_key in tombstoned_ids(marker, "batchIds"):
@@ -628,7 +614,6 @@ class TextbookStore(DatabaseStore):
         payload/guide_cards 换成目标 revision 的内容；``question_revisions`` 本身不
         新增、不修改任何一行，因此这依旧是一次只读历史、只改指针的操作。
         """
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             _upload, marker = lock_upload_for_legacy_write(connection, upload_id)
             if (source_question_key in tombstoned_ids(marker, "batchIds")

@@ -97,7 +97,6 @@ class MetricsStore:
 
     def record(self, entry: dict[str, Any]) -> None:
         """追加一条调用记录；白名单外字段直接忽略，避免脏数据进入聚合。"""
-        self._ensure_initialized()
         values = {key: entry[key] for key in _ALLOWED_KEYS if key in entry}
         values.setdefault(
             "id", uuid.uuid4().hex,
@@ -108,7 +107,6 @@ class MetricsStore:
 
     def aggregate(self, *, days: int | None = None) -> list[dict[str, Any]]:
         """按 runtime/task/provider/model 分组的调用量与成本代理指标。"""
-        self._ensure_initialized()
         conditions = []
         if days is not None and days > 0:
             cutoff = time.time() - days * 86400
@@ -166,7 +164,6 @@ class MetricsStore:
         value means that the provider did not expose usage, not that the call used
         zero tokens, so totals and coverage are kept explicit in the response.
         """
-        self._ensure_initialized()
         conditions = []
         if days is not None and days > 0:
             cutoff = time.time() - days * 86400

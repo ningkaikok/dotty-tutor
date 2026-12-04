@@ -34,7 +34,6 @@ class ClassroomStore(DatabaseStore):
         grade_band: str,
         created_at: float,
     ) -> dict[str, Any]:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             connection.execute(learning_classes.insert().values(
                 class_id=class_id,
@@ -57,7 +56,6 @@ class ClassroomStore(DatabaseStore):
         同一个学生可能同时在多个班里，因此按 (learner_id, class_id) 逐条返回，
         不做去重——去重会丢掉"这个学生属于哪个班"这个学生端用来区分同名的唯一信息。
         """
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(
@@ -87,7 +85,6 @@ class ClassroomStore(DatabaseStore):
         ]
 
     def get_class(self, class_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(learning_classes).where(learning_classes.c.class_id == class_id)
@@ -125,7 +122,6 @@ class ClassroomStore(DatabaseStore):
         }
 
     def list_classes(self) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(learning_classes).order_by(learning_classes.c.updated_at.desc())
@@ -147,7 +143,6 @@ class ClassroomStore(DatabaseStore):
         } for row in rows]
 
     def add_member(self, *, class_id: str, learner_id: str, display_name: str, joined_at: float) -> dict[str, Any]:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             if not connection.execute(
                 select(learning_classes.c.class_id).where(learning_classes.c.class_id == class_id)
@@ -177,7 +172,6 @@ class ClassroomStore(DatabaseStore):
         due_at: float | None,
         created_at: float,
     ) -> dict[str, Any]:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             if not connection.execute(
                 select(learning_classes.c.class_id).where(learning_classes.c.class_id == class_id)
@@ -201,7 +195,6 @@ class ClassroomStore(DatabaseStore):
         return self.get_assignment(assignment_id)  # type: ignore[return-value]
 
     def get_assignment(self, assignment_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(assignments, lesson_publications.c.title.label("publication_title"), lesson_publications.c.lesson_ids_json)
@@ -214,7 +207,6 @@ class ClassroomStore(DatabaseStore):
         return self._assignment_from_row(row) if row else None
 
     def get_assignment_by_plan(self, plan_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(assignments, lesson_publications.c.title.label("publication_title"), lesson_publications.c.lesson_ids_json)
@@ -227,7 +219,6 @@ class ClassroomStore(DatabaseStore):
         return self._assignment_from_row(row) if row else None
 
     def list_assignments_for_learner(self, learner_id: str, *, now: float | None = None) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         current_time = now if now is not None else time.time()
         with self.engine.connect() as connection:
             rows = connection.execute(
@@ -293,7 +284,6 @@ class ClassroomStore(DatabaseStore):
 
     def add_assignment_session(self, *, assignment_id: str, learner_id: str) -> dict[str, Any]:
         """Validate that a learner belongs to the assignment before starting a session."""
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(assignments.c.assignment_id, assignments.c.publication_id)
@@ -332,7 +322,6 @@ class ClassroomStore(DatabaseStore):
         update to ``exercise_attempts`` or ``mastery_states``. This keeps the original
         AI/learner record replayable and makes every correction available for badcase review.
         """
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             assignment = connection.execute(
                 select(assignments, lesson_publications.c.lesson_ids_json)
@@ -404,7 +393,6 @@ class ClassroomStore(DatabaseStore):
         }
 
     def class_dashboard(self, class_id: str, *, assignment_id: str | None = None, now: float | None = None) -> dict[str, Any]:
-        self._ensure_initialized()
         current_time = now if now is not None else time.time()
         with self.engine.connect() as connection:
             class_row = connection.execute(
