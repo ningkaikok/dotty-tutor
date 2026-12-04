@@ -1,140 +1,74 @@
-import { apiResourceUrl, parse } from "./client";
+import { apiGet, apiResourceUrl, apiSend, enc, qs } from "./client";
 
 export type LessonMediaScene = {
-  sceneId: string;
-  order: number;
-  kind: string;
-  title: string;
-  narration: string;
+  sceneId: string; order: number; kind: string; title: string; narration: string;
   sourceRefs: Array<{ sourceRevisionId: string; page: number; sentenceId?: string; quote?: string }>;
 };
 
 export type LessonMediaReview = {
-  reviewId: string;
-  mediaId: string;
-  mediaVersion: number;
-  artifactSha256: string;
+  reviewId: string; mediaId: string; mediaVersion: number; artifactSha256: string;
   actor: { actorId: string; actorKind: string; identityVerified: boolean; displayName?: string };
-  decision: "approve" | "request_changes" | "publish";
-  note: string;
-  createdAt: number;
+  decision: "approve" | "request_changes" | "publish"; note: string; createdAt: number;
 };
 
 export type LessonMedia = {
-  mediaId: string;
-  seriesId: string;
-  version: number;
-  chapterId: string;
-  publicationId: string;
-  lessonId: string;
-  sourceRevisionId: string;
-  title: string;
-  subject: "math" | "english" | "science";
-  license: string;
-  sourceTitle: string | null;
-  sourceUrl: string | null;
-  attributionText: string | null;
-  distributionScope: "student" | "local_only";
-  sourceSnapshot: Record<string, unknown>;
-  rendererSnapshot: Record<string, unknown>;
-  scenes: LessonMediaScene[];
-  status: string;
-  durationSeconds: number | null;
-  artifactSha256: string | null;
+  mediaId: string; seriesId: string; version: number; chapterId: string; publicationId: string;
+  lessonId: string; sourceRevisionId: string; title: string; subject: "math" | "english" | "science";
+  license: string; sourceTitle: string | null; sourceUrl: string | null; attributionText: string | null;
+  distributionScope: "student" | "local_only"; sourceSnapshot: Record<string, unknown>;
+  rendererSnapshot: Record<string, unknown>; scenes: LessonMediaScene[]; status: string;
+  durationSeconds: number | null; artifactSha256: string | null;
   consistencyReview: { passed: boolean; issues: Array<{ code: string; message: string }>; checks: Record<string, boolean> } | null;
   reviews: LessonMediaReview[];
   renderJob: { jobId: string; status: string; progress: number; message: string; attemptCount: number; maxAttempts: number; lastError?: string | null } | null;
-  createdAt: number;
-  publishedAt: number | null;
+  createdAt: number; publishedAt: number | null;
 };
 
 export type PublishedLessonMedia = {
-  mediaId: string;
-  version: number;
-  title: string;
-  subject: "math" | "english" | "science";
-  sourceRevisionId: string;
-  sourceTitle: string | null;
-  sourceUrl: string | null;
-  attributionText: string | null;
-  durationSeconds: number;
-  videoUrl: string;
-  captionsUrl: string;
-  captionsDownloadUrl: string;
+  mediaId: string; version: number; title: string; subject: "math" | "english" | "science";
+  sourceRevisionId: string; sourceTitle: string | null; sourceUrl: string | null;
+  attributionText: string | null; durationSeconds: number; videoUrl: string;
+  captionsUrl: string; captionsDownloadUrl: string;
 };
 
-export async function listPublishedLessonMedia(
-  chapterId: string,
-  publicationId: string,
-  lessonId: string,
-  signal?: AbortSignal,
-): Promise<{ chapterId: string; publicationId: string; lessonId: string; sourceRevisionId: string; items: PublishedLessonMedia[] }> {
-  const params = new URLSearchParams({ publicationId, lessonId });
-  return parse(await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/media/published?${params}`, { cache: "no-store", signal }));
-}
+export const listPublishedLessonMedia = (chapterId: string, publicationId: string, lessonId: string, signal?: AbortSignal) =>
+  apiGet<{ chapterId: string; publicationId: string; lessonId: string; sourceRevisionId: string; items: PublishedLessonMedia[] }>(
+    `/api/chapters/${enc(chapterId)}/media/published${qs({ publicationId, lessonId })}`, signal,
+  );
 
-export async function listLessonMedia(chapterId: string, publicationId: string, lessonId: string, signal?: AbortSignal): Promise<LessonMedia[]> {
-  const path = [chapterId, publicationId, lessonId].map(encodeURIComponent).join("/");
-  const response = await parse<{ items?: LessonMedia[] }>(await fetch(`/api/lesson-media/lessons/${path}`, { cache: "no-store", signal }));
-  return Array.isArray(response.items) ? response.items : [];
-}
+export const listLessonMedia = (chapterId: string, publicationId: string, lessonId: string, signal?: AbortSignal) =>
+  apiGet<{ items?: LessonMedia[] }>(`/api/lesson-media/lessons/${[chapterId, publicationId, lessonId].map(enc).join("/")}`, signal)
+    .then((r) => (Array.isArray(r.items) ? r.items : []));
 
-export async function createLessonMediaDraft(input: {
-  chapterId: string; publicationId: string; lessonId: string; sourceRevisionId: string;
-}): Promise<LessonMedia> {
-  return parse(await fetch("/api/lesson-media/drafts", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  }));
-}
+export const createLessonMediaDraft = (input: { chapterId: string; publicationId: string; lessonId: string; sourceRevisionId: string }) =>
+  apiSend<LessonMedia>("POST", "/api/lesson-media/drafts", input);
 
-export async function createLessonMediaRevision(mediaId: string, expectedVersion: number, sceneEdits: Array<{ sceneId: string; narration: string }>): Promise<LessonMedia> {
-  return parse(await fetch(`/api/lesson-media/${encodeURIComponent(mediaId)}/revisions`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ expectedVersion, sceneEdits }),
-  }));
-}
+export const createLessonMediaRevision = (mediaId: string, expectedVersion: number, sceneEdits: Array<{ sceneId: string; narration: string }>) =>
+  apiSend<LessonMedia>("POST", `/api/lesson-media/${enc(mediaId)}/revisions`, { expectedVersion, sceneEdits });
 
-export async function enqueueLessonMediaRender(mediaId: string, expectedVersion: number): Promise<LessonMedia["renderJob"]> {
-  return parse(await fetch(`/api/lesson-media/${encodeURIComponent(mediaId)}/render`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expectedVersion }),
-  }));
-}
+export const enqueueLessonMediaRender = (mediaId: string, expectedVersion: number) =>
+  apiSend<LessonMedia["renderJob"]>("POST", `/api/lesson-media/${enc(mediaId)}/render`, { expectedVersion });
 
-export async function cancelLessonMediaRender(mediaId: string): Promise<void> {
-  await parse(await fetch(`/api/lesson-media/${encodeURIComponent(mediaId)}/render`, { method: "DELETE" }));
-}
+export const cancelLessonMediaRender = async (mediaId: string): Promise<void> => {
+  await apiSend("DELETE", `/api/lesson-media/${enc(mediaId)}/render`);
+};
 
-export async function reviewLessonMedia(mediaId: string, decision: "approve" | "request_changes", note: string): Promise<LessonMedia> {
-  return parse(await fetch(`/api/lesson-media/${encodeURIComponent(mediaId)}/review`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision, note }),
-  }));
-}
+export const reviewLessonMedia = (mediaId: string, decision: "approve" | "request_changes", note: string) =>
+  apiSend<LessonMedia>("POST", `/api/lesson-media/${enc(mediaId)}/review`, { decision, note });
 
-export async function publishLessonMedia(mediaId: string): Promise<LessonMedia> {
-  return parse(await fetch(`/api/lesson-media/${encodeURIComponent(mediaId)}/publish`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
-  }));
-}
+export const publishLessonMedia = (mediaId: string) =>
+  apiSend<LessonMedia>("POST", `/api/lesson-media/${enc(mediaId)}/publish`, {});
 
-export function lessonMediaTeacherAssetUrl(mediaId: string, kind: "asset" | "captions" | "captions/download"): string {
-  return apiResourceUrl(`/api/lesson-media/${encodeURIComponent(mediaId)}/${kind}`);
-}
+export const lessonMediaTeacherAssetUrl = (mediaId: string, kind: "asset" | "captions" | "captions/download") =>
+  apiResourceUrl(`/api/lesson-media/${enc(mediaId)}/${kind}`);
 
-export function lessonMediaPublicAssetUrl(path: string): string {
-  return apiResourceUrl(path);
-}
+export const lessonMediaPublicAssetUrl = (path: string) => apiResourceUrl(path);
 
-export async function listCoursewareMedia(coursewareId: string, publicationId: string, signal?: AbortSignal): Promise<LessonMedia[]> {
-  const params = new URLSearchParams({ publicationId });
-  const result = await parse<{ items: LessonMedia[] }>(await fetch(`/api/courseware/${encodeURIComponent(coursewareId)}/media?${params}`, { cache: "no-store", signal }));
-  return result.items;
-}
-export async function createCoursewareMedia(coursewareId: string, input: { publicationId: string; sourceRevisionId: string; pageIds: string[] }): Promise<LessonMedia> {
-  return parse(await fetch(`/api/courseware/${encodeURIComponent(coursewareId)}/media`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  }));
-}
-export async function listPublishedCoursewareMedia(coursewareId: string, publicationId: string, signal?: AbortSignal): Promise<{ items: PublishedLessonMedia[] }> {
-  const params = new URLSearchParams({ publicationId });
-  return parse(await fetch(`/api/courseware/${encodeURIComponent(coursewareId)}/media/published?${params}`, { cache: "no-store", signal }));
-}
+export const listCoursewareMedia = (coursewareId: string, publicationId: string, signal?: AbortSignal) =>
+  apiGet<{ items: LessonMedia[] }>(`/api/courseware/${enc(coursewareId)}/media${qs({ publicationId })}`, signal).then((r) => r.items);
+
+export const createCoursewareMedia = (coursewareId: string, input: { publicationId: string; sourceRevisionId: string; pageIds: string[] }) =>
+  apiSend<LessonMedia>("POST", `/api/courseware/${enc(coursewareId)}/media`, input);
+
+export const listPublishedCoursewareMedia = (coursewareId: string, publicationId: string, signal?: AbortSignal) =>
+  apiGet<{ items: PublishedLessonMedia[] }>(`/api/courseware/${enc(coursewareId)}/media/published${qs({ publicationId })}`, signal);

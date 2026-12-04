@@ -1,32 +1,14 @@
-import { parse } from "./client";
+import { apiGet, apiSend, enc, qs, type JsonRequest, type JsonResponse } from "./client";
 import { currentLearnerId } from "./identity";
-import type { components, operations } from "../types/generated/api";
-import type { CanvasAction } from "../types/question";
-import type { LessonBlock } from "../types/lesson";
-import type { LessonSourceRef } from "../types/lesson";
+import type { components } from "../types/generated/api";
+import type { CanvasAction, QuestionType } from "../types/question";
+import type { LessonBlock, LessonSourceRef } from "../types/lesson";
 import type { BackgroundJob } from "../types/textbook";
 import type {
-  ChapterAttemptInput,
-  ChapterAttemptResult,
-  ChapterAttemptReviewInput,
-  ChapterAuthorQuestion,
-  ChapterEvidenceOption,
-  ChapterEvidenceRef,
-  ChapterLessonEditInput,
-  ChapterManagement,
-  ChapterSource,
-  ChapterSubject,
-  ChapterSummary,
-  PublishedChapter,
+  ChapterAttemptInput, ChapterAttemptResult, ChapterAttemptReviewInput, ChapterAuthorQuestion,
+  ChapterEvidenceOption, ChapterLessonEditInput, ChapterManagement,
+  ChapterSource, ChapterSubject, ChapterSummary, PublishedChapter,
 } from "../types/chapter";
-
-type JsonRequest<Operation extends keyof operations> = operations[Operation] extends { requestBody: { content: { "application/json": infer Body } } } ? Body : never;
-type JsonResponse<Operation extends keyof operations, Status extends keyof (operations[Operation] extends { responses: infer Responses } ? Responses : never)> =
-  operations[Operation] extends { responses: infer Responses }
-    ? Status extends keyof Responses
-      ? Responses[Status] extends { content: { "application/json": infer Body } } ? Body : never
-      : never
-    : never;
 
 type CreateRequest = JsonRequest<"create_chapter_api_chapters_post">;
 type RevisionRequest = JsonRequest<"revise_chapter_api_chapters__chapter_id__revisions_post">;
@@ -36,380 +18,247 @@ type AttemptRequest = JsonRequest<"record_chapter_attempt_api_chapters__chapter_
 type ApiManagement = components["schemas"]["ChapterResponse"];
 type ApiPublicChapter = components["schemas"]["ChapterPublishedResponse"];
 type ApiAttempt = components["schemas"]["ChapterAttemptResponse"];
-
 type ApiChapterPageWithPreview = components["schemas"]["ChapterPage"] & { previewUrl?: unknown };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const QUESTION_TYPES: readonly QuestionType[] = ["choice", "multi-select", "true-false", "short-answer", "fill-blank", "numeric", "draw-line"];
+const CANVAS_ACTIONS: readonly CanvasAction[] = ["show-base", "show-point-p", "show-triangles", "show-bisector"];
+const CHAPTER_STATUSES = ["draft", "needs_review", "in_review", "published"] as const;
+const LESSON_STATUSES = ["draft", "in_review", "approved", "needs_review", "published"] as const;
+const QUESTION_KINDS = ["word_meaning", "reference", "explicit", "inference", "short_answer"] as const;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const reqStr = (v: unknown, desc: string): string => {
+  if (typeof v !== "string" || !v.trim()) throw new Error(`章节服务返回了无效的${desc}`);
+  return v;
+};
+const optStr = (v: unknown) => (typeof v === "string" ? v : undefined);
+
+function pickEvidence(ref: { sourceRevisionId: string; page: number; regionId?: unknown; sentenceId?: unknown; quote?: unknown }): LessonSourceRef {
+  return {
+    sourceRevisionId: ref.sourceRevisionId,
+    page: ref.page,
+    ...(typeof ref.regionId === "string" && ref.regionId ? { regionId: ref.regionId } : {}),
+    ...(typeof ref.sentenceId === "string" && ref.sentenceId ? { sentenceId: ref.sentenceId } : {}),
+    ...(typeof ref.quote === "string" && ref.quote ? { quote: ref.quote } : {}),
+  };
 }
 
-function requiredString(value: unknown, description: string): string {
-  if (typeof value !== "string" || !value.trim()) throw new Error(`章节服务返回了无效的${description}`);
-  return value;
-}
-
-function isCanvasAction(value: unknown): value is CanvasAction {
-  return value === "show-base" || value === "show-point-p" || value === "show-triangles" || value === "show-bisector";
+function evidenceRefFromJson(v: unknown): LessonSourceRef {
+  if (!isRecord(v) || typeof v.sourceRevisionId !== "string" || typeof v.page !== "number") {
+    throw new Error("章节服务返回了无效的原文依据");
+  }
+  return pickEvidence({ sourceRevisionId: v.sourceRevisionId, page: v.page, regionId: v.regionId, sentenceId: v.sentenceId, quote: v.quote });
 }
 
 function sourceRefsFromPayload(payload: Record<string, unknown>): { sourceRefs?: LessonSourceRef[] } {
   if (!Array.isArray(payload.sourceRefs)) return {};
-  const sourceRefs: LessonSourceRef[] = payload.sourceRefs.flatMap((item) => {
-    try {
-      const reference = evidenceRefFromJson(item);
-      return [{ sourceRevisionId: reference.sourceRevisionId, page: reference.page,
-        ...(reference.regionId ? { regionId: reference.regionId } : {}),
-        ...(reference.sentenceId ? { sentenceId: reference.sentenceId } : {}),
-        ...(reference.quote ? { quote: reference.quote } : {}) }];
-    } catch { return []; }
+  const sourceRefs = payload.sourceRefs.flatMap((item) => {
+    try { return [evidenceRefFromJson(item)]; } catch { return []; }
   });
   return sourceRefs.length ? { sourceRefs } : {};
 }
 
 function normalizeLessonBlocks(blocks: components["schemas"]["LessonBlock"][]): LessonBlock[] {
   return blocks.map((block) => {
-    const id = requiredString(block.id, "课程步骤编号");
-    const title = requiredString(block.title, "课程步骤标题");
-    const payload = isRecord(block.payload) ? block.payload : {};
-    const stringField = (name: string) => requiredString(payload[name], `课程步骤${name}`);
+    const id = reqStr(block.id, "课程步骤编号");
+    const title = reqStr(block.title, "课程步骤标题");
+    const p = isRecord(block.payload) ? block.payload : {};
+    const field = (name: string) => reqStr(p[name], `课程步骤${name}`);
+    const refs = sourceRefsFromPayload(p);
     switch (block.type) {
-      case "markdown": return { id, title, type: "markdown", payload: { markdown: stringField("markdown"), ...sourceRefsFromPayload(payload) } };
-      case "formula": return { id, title, type: "formula", payload: { latex: stringField("latex"), ...sourceRefsFromPayload(payload) } };
-      case "annotation": return { id, title, type: "annotation", payload: { text: stringField("text"), ...sourceRefsFromPayload(payload) } };
-      case "quiz": return { id, title, type: "quiz", payload: { questionId: stringField("questionId"), ...sourceRefsFromPayload(payload) } };
-      case "hint": {
-        if (typeof payload.level !== "number") throw new Error("章节服务返回了无效的提示级别");
-        return { id, title, type: "hint", payload: { level: payload.level, hint: stringField("hint"), ...(typeof payload.question === "string" ? { question: payload.question } : {}), ...sourceRefsFromPayload(payload) } };
-      }
-      case "animation": return {
-        id, title, type: "animation",
-        payload: {
-          src: stringField("src"),
-          ...(typeof payload.poster === "string" ? { poster: payload.poster } : {}),
-          ...(typeof payload.caption === "string" ? { caption: payload.caption } : {}),
-          ...sourceRefsFromPayload(payload),
-        },
-      };
+      case "markdown": return { id, title, type: "markdown", payload: { markdown: field("markdown"), ...refs } };
+      case "formula": return { id, title, type: "formula", payload: { latex: field("latex"), ...refs } };
+      case "annotation": return { id, title, type: "annotation", payload: { text: field("text"), ...refs } };
+      case "quiz": return { id, title, type: "quiz", payload: { questionId: field("questionId"), ...refs } };
+      case "hint":
+        if (typeof p.level !== "number") throw new Error("章节服务返回了无效的提示级别");
+        return { id, title, type: "hint", payload: { level: p.level, hint: field("hint"), ...(optStr(p.question) !== undefined ? { question: p.question as string } : {}), ...refs } };
+      case "animation":
+        return { id, title, type: "animation", payload: { src: field("src"), ...(optStr(p.poster) !== undefined ? { poster: p.poster as string } : {}), ...(optStr(p.caption) !== undefined ? { caption: p.caption as string } : {}), ...refs } };
       case "diagram": {
-        if (!isCanvasAction(payload.action)) throw new Error("章节服务返回了不支持的图形操作");
-        return { id, title, type: "diagram", payload: { renderer: "geometry", action: payload.action, text: stringField("text"), speechText: typeof payload.speechText === "string" ? payload.speechText : stringField("text"), ...sourceRefsFromPayload(payload) } };
+        const action = CANVAS_ACTIONS.find((a) => a === p.action);
+        if (!action) throw new Error("章节服务返回了不支持的图形操作");
+        return { id, title, type: "diagram", payload: { renderer: "geometry", action, text: field("text"), speechText: optStr(p.speechText) ?? field("text"), ...refs } };
       }
     }
   });
 }
 
-function normalizeQuestionType(value: string): import("../types/question").QuestionType {
-  const types = ["choice", "multi-select", "true-false", "short-answer", "fill-blank", "numeric", "draw-line"] as const;
-  const questionType = types.find((type) => type === value);
+function questionTypeFields(q: components["schemas"]["ChapterAuthorQuestion"] | components["schemas"]["ChapterPublicQuestion"]) {
+  const questionType = QUESTION_TYPES.find((t) => t === q.questionType);
   if (!questionType) throw new Error("章节服务返回了不支持的题型");
-  return questionType;
-}
-
-function evidenceRef(reference: components["schemas"]["ChapterEvidenceRef"]): ChapterEvidenceRef {
   return {
-    sourceRevisionId: requiredString(reference.sourceRevisionId, "依据来源修订编号"),
-    page: reference.page,
-    ...(reference.regionId ? { regionId: reference.regionId } : {}),
-    ...(reference.sentenceId ? { sentenceId: reference.sentenceId } : {}),
-    ...(reference.quote ? { quote: reference.quote } : {}),
+    id: reqStr(q.id, "题目编号"),
+    prompt: reqStr(q.prompt, "题目内容"),
+    questionType,
+    ...(typeof q.knowledgePoint === "string" ? { knowledgePoint: q.knowledgePoint } : {}),
   };
 }
 
-function evidenceRefFromJson(value: unknown): ChapterEvidenceRef {
-  if (!isRecord(value) || typeof value.sourceRevisionId !== "string" || typeof value.page !== "number") {
-    throw new Error("章节服务返回了无效的原文依据");
-  }
-  return {
-    sourceRevisionId: value.sourceRevisionId,
-    page: value.page,
-    ...(typeof value.regionId === "string" ? { regionId: value.regionId } : {}),
-    ...(typeof value.sentenceId === "string" ? { sentenceId: value.sentenceId } : {}),
-    ...(typeof value.quote === "string" ? { quote: value.quote } : {}),
-  };
-}
-
-function questionKind(value: unknown): ChapterAuthorQuestion["questionKind"] {
-  const values = ["word_meaning", "reference", "explicit", "inference", "short_answer"] as const;
-  return values.find((item) => item === value);
-}
-
-function questionTypeFields(question: components["schemas"]["ChapterAuthorQuestion"] | components["schemas"]["ChapterPublicQuestion"]) {
-  return {
-    id: requiredString(question.id, "题目编号"),
-    prompt: requiredString(question.prompt, "题目内容"),
-    questionType: normalizeQuestionType(question.questionType),
-    ...(typeof question.knowledgePoint === "string" ? { knowledgePoint: question.knowledgePoint } : {}),
-  };
-}
-
-function normalizeManagement(response: ApiManagement): ChapterManagement {
-  const statuses = ["draft", "needs_review", "in_review", "published"] as const;
-  const chapterStatus = statuses.find((status) => status === response.status);
+function normalizeManagement(res: ApiManagement): ChapterManagement {
+  const chapterStatus = CHAPTER_STATUSES.find((s) => s === res.status);
   if (!chapterStatus) throw new Error("章节服务返回了未知章节状态");
-  const lessons = response.lessons.map((lesson) => {
+  const lessons = res.lessons.map((lesson) => {
     if (!lesson.sourceRevisionId || !lesson.sourceLocator) throw new Error("章节课程缺少来源页定位，无法进入复核");
-    const statusesForLesson = ["draft", "in_review", "approved", "needs_review", "published"] as const;
-    if (!statusesForLesson.some((status) => status === lesson.status)) throw new Error("章节服务返回了未知课程状态");
-    const question = lesson.questionPayload.question;
-    if (!question) {
-      if (response.teachingMode !== "tutorial") throw new Error("练习课程缺少检查题");
-      const lessonStatus = statusesForLesson.find((status) => status === lesson.status)!;
-      return { lessonId: lesson.lessonId, title: lesson.title, version: lesson.version, status: lessonStatus,
-        knowledgePoints: lesson.knowledgePoints ?? [], blocks: normalizeLessonBlocks(lesson.blocks),
-        sourceRevisionId: lesson.sourceRevisionId, sourceLocator: { ...lesson.sourceLocator, regions: lesson.sourceLocator.regions ?? [] },
-        evidenceOptions: lesson.evidenceOptions ?? [], reviewIssues: lesson.reviewIssues ?? [] };
-    }
-    const questionReview = question as typeof question & { teacherVariants?: string[]; variantReviewStatus?: string };
-    const normalizedQuestionKind = questionKind(question.questionKind);
-    const answerMode: ChapterAuthorQuestion["answerMode"] = question.answerMode === "objective" || question.answerMode === "short_answer" ? question.answerMode : undefined;
-    const authorQuestion = {
-      ...questionTypeFields(question),
-      subject: response.subject,
-      ...(Array.isArray(question.correctAnswers) ? { correctAnswers: question.correctAnswers } : {}),
-      ...(typeof question.answerSpec?.expected === "string" ? { answerSpec: { expected: question.answerSpec.expected } } : {}),
-      ...(normalizedQuestionKind ? { questionKind: normalizedQuestionKind } : {}),
-      ...(answerMode ? { answerMode } : {}),
-      ...(Array.isArray(question.acceptedAnswers) ? { acceptedAnswers: question.acceptedAnswers } : {}),
-      ...(Array.isArray(questionReview.teacherVariants) ? { teacherVariants: questionReview.teacherVariants } : {}),
-      ...(typeof questionReview.variantReviewStatus === "string" ? { variantReviewStatus: questionReview.variantReviewStatus } : {}),
-      ...(Array.isArray(question.requiredEvidenceRefs) ? { requiredEvidenceRefs: question.requiredEvidenceRefs } : {}),
-      ...(isRecord(question.rubric) ? { rubric: question.rubric } : {}),
-    };
-    const options: ChapterEvidenceOption[] = lesson.evidenceOptions?.map((option) => ({
-      sourceRevisionId: requiredString(option.sourceRevisionId, "候选依据来源修订编号"),
-      page: option.page,
-      ...(typeof option.regionId === "string" ? { regionId: option.regionId } : {}),
-      ...(typeof option.sentenceId === "string" ? { sentenceId: option.sentenceId } : {}),
-      ...(typeof option.quote === "string" ? { quote: option.quote } : {}),
-      label: requiredString(option.label, "候选依据说明"),
-    })) ?? question.requiredEvidenceRefs?.map((reference) => ({ ...evidenceRef(reference), label: reference.quote || `第 ${reference.page} 页原文区域` })) ?? [];
-    const lessonStatus = statusesForLesson.find((status) => status === lesson.status);
+    const lessonStatus = LESSON_STATUSES.find((s) => s === lesson.status);
     if (!lessonStatus) throw new Error("章节服务返回了未知课程状态");
-    return {
-      lessonId: lesson.lessonId,
-      title: lesson.title,
-      version: lesson.version,
-      status: lessonStatus,
-      knowledgePoints: lesson.knowledgePoints ?? (question.knowledgePoint ? [question.knowledgePoint] : []),
-      blocks: normalizeLessonBlocks(lesson.blocks),
-      questionPayload: { question: authorQuestion },
-      sourceRevisionId: lesson.sourceRevisionId,
+    const base = {
+      lessonId: lesson.lessonId, title: lesson.title, version: lesson.version, status: lessonStatus,
+      blocks: normalizeLessonBlocks(lesson.blocks), sourceRevisionId: lesson.sourceRevisionId,
       sourceLocator: { ...lesson.sourceLocator, regions: lesson.sourceLocator.regions ?? [] },
-      evidenceOptions: options,
       reviewIssues: lesson.reviewIssues ?? [],
     };
+    const q = lesson.questionPayload.question;
+    if (!q) {
+      if (res.teachingMode !== "tutorial") throw new Error("练习课程缺少检查题");
+      return { ...base, knowledgePoints: lesson.knowledgePoints ?? [], evidenceOptions: lesson.evidenceOptions ?? [] };
+    }
+    const qRev = q as typeof q & { teacherVariants?: string[]; variantReviewStatus?: string };
+    const qKind = QUESTION_KINDS.find((k) => k === q.questionKind);
+    const answerMode: ChapterAuthorQuestion["answerMode"] = q.answerMode === "objective" || q.answerMode === "short_answer" ? q.answerMode : undefined;
+    const authorQuestion: ChapterAuthorQuestion = {
+      ...questionTypeFields(q), subject: res.subject,
+      ...(Array.isArray(q.correctAnswers) ? { correctAnswers: q.correctAnswers } : {}),
+      ...(typeof q.answerSpec?.expected === "string" ? { answerSpec: { expected: q.answerSpec.expected } } : {}),
+      ...(qKind ? { questionKind: qKind } : {}),
+      ...(answerMode ? { answerMode } : {}),
+      ...(Array.isArray(q.acceptedAnswers) ? { acceptedAnswers: q.acceptedAnswers } : {}),
+      ...(Array.isArray(qRev.teacherVariants) ? { teacherVariants: qRev.teacherVariants } : {}),
+      ...(typeof qRev.variantReviewStatus === "string" ? { variantReviewStatus: qRev.variantReviewStatus } : {}),
+      ...(Array.isArray(q.requiredEvidenceRefs) ? { requiredEvidenceRefs: q.requiredEvidenceRefs } : {}),
+      ...(isRecord(q.rubric) ? { rubric: q.rubric } : {}),
+    };
+    const evidenceOptions: ChapterEvidenceOption[] = lesson.evidenceOptions?.map((o) => ({
+      ...pickEvidence({ sourceRevisionId: reqStr(o.sourceRevisionId, "候选依据来源修订编号"), page: o.page, regionId: o.regionId, sentenceId: o.sentenceId, quote: o.quote }),
+      label: reqStr(o.label, "候选依据说明"),
+    })) ?? q.requiredEvidenceRefs?.map((r) => ({
+      ...pickEvidence({ ...r, sourceRevisionId: reqStr(r.sourceRevisionId, "依据来源修订编号") }),
+      label: r.quote || `第 ${r.page} 页原文区域`,
+    })) ?? [];
+    return {
+      ...base,
+      knowledgePoints: lesson.knowledgePoints ?? (q.knowledgePoint ? [q.knowledgePoint] : []),
+      questionPayload: { question: authorQuestion },
+      evidenceOptions,
+    };
   });
+  const genJobId = (res as ApiManagement & { generationJobId?: unknown }).generationJobId;
   return {
-    chapterId: response.chapterId,
-    subject: response.subject,
-    teachingMode: response.teachingMode ?? "practice",
-    title: response.title,
-    status: chapterStatus,
-    version: response.version,
-    recordVersion: response.recordVersion,
-    sourceRevisions: response.sourceRevisions.map((revision) => ({
-      ...revision,
-      pages: revision.pages.map((page) => {
+    chapterId: res.chapterId, subject: res.subject, teachingMode: res.teachingMode ?? "practice",
+    title: res.title, status: chapterStatus, version: res.version, recordVersion: res.recordVersion,
+    sourceRevisions: res.sourceRevisions.map((rev) => ({
+      ...rev,
+      pages: rev.pages.map((page) => {
         const previewUrl = (page as ApiChapterPageWithPreview).previewUrl;
         return { ...page, previewUrl: typeof previewUrl === "string" && previewUrl.startsWith("/api/chapters/") ? previewUrl : null };
       }),
     })),
-    lessons,
-    currentLessonIds: response.currentLessonIds,
-    reviewIssues: response.reviewIssues,
-    publicationId: response.publicationId ?? null,
-    publications: response.publications,
-    generationJobId: typeof (response as ApiManagement & { generationJobId?: unknown }).generationJobId === "string"
-      ? (response as ApiManagement & { generationJobId: string }).generationJobId : null,
+    lessons, currentLessonIds: res.currentLessonIds, reviewIssues: res.reviewIssues,
+    publicationId: res.publicationId ?? null, publications: res.publications,
+    generationJobId: typeof genJobId === "string" ? genJobId : null,
   };
 }
 
-function normalizePublishedChapter(response: ApiPublicChapter): PublishedChapter {
-  if (response.status !== "published") throw new Error("学生端只能打开已发布课程");
-  const lessons = response.lessons.map((lesson) => {
-    if (!lesson.sourceRevisionId || !lesson.sourceLocator) throw new Error("已发布课程缺少来源页定位");
-    const question = lesson.questionPayload.question;
-    return {
-      lessonId: lesson.lessonId,
-      title: lesson.title,
-      version: lesson.version,
-      status: "published" as const,
-      knowledgePoints: lesson.knowledgePoints,
-      blocks: normalizeLessonBlocks(lesson.blocks),
-      sourceRevisionId: lesson.sourceRevisionId,
-      sourceLocator: { ...lesson.sourceLocator, regions: lesson.sourceLocator.regions ?? [] },
-      evidenceOptions: lesson.evidenceOptions ?? [],
-      reviewIssues: [],
-      ...(question ? { questionPayload: { question: questionTypeFields(question) } } : {}),
-    };
-  });
+function normalizePublishedChapter(res: ApiPublicChapter): PublishedChapter {
+  if (res.status !== "published") throw new Error("学生端只能打开已发布课程");
   return {
-    chapterId: response.chapterId,
-    subject: response.subject,
-    teachingMode: response.teachingMode ?? "practice",
-    title: response.title,
-    publicationId: response.publicationId,
-    version: response.version,
-    status: "published",
-    lessons,
+    chapterId: res.chapterId, subject: res.subject, teachingMode: res.teachingMode ?? "practice",
+    title: res.title, publicationId: res.publicationId, version: res.version, status: "published",
+    lessons: res.lessons.map((lesson) => {
+      if (!lesson.sourceRevisionId || !lesson.sourceLocator) throw new Error("已发布课程缺少来源页定位");
+      const q = lesson.questionPayload.question;
+      return {
+        lessonId: lesson.lessonId, title: lesson.title, version: lesson.version, status: "published" as const,
+        knowledgePoints: lesson.knowledgePoints, blocks: normalizeLessonBlocks(lesson.blocks),
+        sourceRevisionId: lesson.sourceRevisionId, sourceLocator: { ...lesson.sourceLocator, regions: lesson.sourceLocator.regions ?? [] },
+        evidenceOptions: lesson.evidenceOptions ?? [], reviewIssues: [],
+        ...(q ? { questionPayload: { question: questionTypeFields(q) } } : {}),
+      };
+    }),
   };
 }
 
-function normalizeAttempt(response: ApiAttempt): ChapterAttemptResult {
-  if (!isRecord(response.feedback) || typeof response.feedback.message !== "string") throw new Error("章节服务返回了无效的作答反馈");
-  const reviews = (response.reviews ?? []).flatMap((review) => {
-    if (!isRecord(review) || typeof review.reviewer !== "string" || (review.decision !== "correct" && review.decision !== "incorrect") || typeof review.note !== "string") return [];
-    const decision: "correct" | "incorrect" = review.decision;
-    return [{ reviewer: review.reviewer, decision, note: review.note, ...(typeof review.createdAt === "number" ? { createdAt: review.createdAt } : {}) }];
+function normalizeAttempt(res: ApiAttempt): ChapterAttemptResult {
+  if (!isRecord(res.feedback) || typeof res.feedback.message !== "string") throw new Error("章节服务返回了无效的作答反馈");
+  const reviews = (res.reviews ?? []).flatMap((r) => {
+    if (!isRecord(r) || typeof r.reviewer !== "string" || (r.decision !== "correct" && r.decision !== "incorrect") || typeof r.note !== "string") return [];
+    return [{ reviewer: r.reviewer, decision: r.decision as "correct" | "incorrect", note: r.note, ...(typeof r.createdAt === "number" ? { createdAt: r.createdAt } : {}) }];
   });
   return {
-    attemptId: response.attemptId,
-    publicationId: response.publicationId,
-    lessonId: response.lessonId,
-    learnerId: response.learnerId,
-    answer: response.answer ?? {},
-    evidenceRefs: (response.evidenceRefs ?? []).map(evidenceRefFromJson),
-    assessment: response.assessment,
-    evidenceVerdict: response.evidenceVerdict,
-    feedback: { message: response.feedback.message, ...(isRecord(response.feedback.evidence) ? { evidence: response.feedback.evidence } : {}) },
+    attemptId: res.attemptId, publicationId: res.publicationId, lessonId: res.lessonId, learnerId: res.learnerId,
+    answer: res.answer ?? {}, evidenceRefs: (res.evidenceRefs ?? []).map(evidenceRefFromJson),
+    assessment: res.assessment, evidenceVerdict: res.evidenceVerdict,
+    feedback: { message: res.feedback.message, ...(isRecord(res.feedback.evidence) ? { evidence: res.feedback.evidence } : {}) },
     reviews,
   };
 }
 
-export async function listChapters(): Promise<ChapterSummary[]> {
-  const response: JsonResponse<"list_chapters_api_chapters_get", 200> = await parse(await fetch("/api/chapters", { cache: "no-store" }));
-  return response.items;
-}
+export const listChapters = (): Promise<ChapterSummary[]> =>
+  apiGet<JsonResponse<"list_chapters_api_chapters_get", 200>>("/api/chapters").then((r) => r.items);
 
-export async function createChapter(request: { subject: ChapterSubject; title: string; source: ChapterSource }): Promise<ChapterManagement> {
-  const body: CreateRequest = { ...request, teachingMode: "practice" };
-  const response: JsonResponse<"create_chapter_api_chapters_post", 201> = await parse(
-    await fetch("/api/chapters", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  );
-  return normalizeManagement(response);
-}
+export const createChapter = (request: { subject: ChapterSubject; title: string; source: ChapterSource }) =>
+  apiSend<JsonResponse<"create_chapter_api_chapters_post", 201>>("POST", "/api/chapters", { ...request, teachingMode: "practice" } satisfies CreateRequest).then(normalizeManagement);
 
-export async function loadChapter(chapterId: string, signal?: AbortSignal): Promise<ChapterManagement> {
-  const response: JsonResponse<"get_chapter_api_chapters__chapter_id__get", 200> = await parse(
-    await fetch(`/api/chapters/${encodeURIComponent(chapterId)}`, { cache: "no-store", signal }),
-  );
-  return normalizeManagement(response);
-}
+export const loadChapter = (chapterId: string, signal?: AbortSignal) =>
+  apiGet<JsonResponse<"get_chapter_api_chapters__chapter_id__get", 200>>(`/api/chapters/${enc(chapterId)}`, signal).then(normalizeManagement);
 
-export async function reviseChapter(chapterId: string, source: ChapterSource, expectedRecordVersion: number): Promise<ChapterManagement> {
-  const body: RevisionRequest = { source, expectedRecordVersion };
-  const response: JsonResponse<"revise_chapter_api_chapters__chapter_id__revisions_post", 200> = await parse(
-    await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/revisions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  );
-  return normalizeManagement(response);
-}
+export const reviseChapter = (chapterId: string, source: ChapterSource, expectedRecordVersion: number) =>
+  apiSend<JsonResponse<"revise_chapter_api_chapters__chapter_id__revisions_post", 200>>("POST", `/api/chapters/${enc(chapterId)}/revisions`, { source, expectedRecordVersion } satisfies RevisionRequest).then(normalizeManagement);
 
-export async function generateChapter(chapterId: string): Promise<ChapterManagement> {
-  const response: JsonResponse<"generate_chapter_api_chapters__chapter_id__generate_post", 200> = await parse(
-    await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/generate`, { method: "POST" }),
-  );
-  return normalizeManagement(response);
-}
+export const generateChapter = (chapterId: string) =>
+  apiSend<JsonResponse<"generate_chapter_api_chapters__chapter_id__generate_post", 200>>("POST", `/api/chapters/${enc(chapterId)}/generate`).then(normalizeManagement);
 
-/** Starts a source-bound AI draft job using the chapter's current record version. */
-export async function generateChapterAi(chapterId: string, expectedRecordVersion: number): Promise<BackgroundJob> {
-  return parse<BackgroundJob>(await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/generate-ai`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expectedRecordVersion }),
-  }));
-}
+export const generateChapterAi = (chapterId: string, expectedRecordVersion: number) =>
+  apiSend<BackgroundJob>("POST", `/api/chapters/${enc(chapterId)}/generate-ai`, { expectedRecordVersion });
 
-export async function loadChapterAiJob(jobId: string): Promise<BackgroundJob> {
-  return parse<BackgroundJob>(await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" }));
-}
+export const loadChapterAiJob = (jobId: string) => apiGet<BackgroundJob>(`/api/jobs/${enc(jobId)}`);
+export const retryChapterAiJob = (jobId: string) => apiSend<BackgroundJob>("POST", `/api/jobs/${enc(jobId)}/retry`);
+export const cancelChapterAiJob = (jobId: string) => apiSend<BackgroundJob>("POST", `/api/jobs/${enc(jobId)}/cancel`);
 
-export async function retryChapterAiJob(jobId: string): Promise<BackgroundJob> {
-  return parse<BackgroundJob>(await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" }));
-}
+export const editChapterLesson = (chapterId: string, lessonId: string, request: ChapterLessonEditInput, expectedRecordVersion: number) =>
+  apiSend<JsonResponse<"edit_lesson_api_chapters__chapter_id__lessons__lesson_id__put", 200>>(
+    "PUT", `/api/chapters/${enc(chapterId)}/lessons/${enc(lessonId)}`, { ...request, expectedRecordVersion } satisfies EditRequest,
+  ).then(normalizeManagement);
 
-export async function cancelChapterAiJob(jobId: string): Promise<BackgroundJob> {
-  return parse<BackgroundJob>(await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
-}
+export const reviewChapterLesson = (chapterId: string, lessonId: string, request: Omit<LessonReviewRequest, "expectedRecordVersion">, expectedRecordVersion: number) =>
+  apiSend<JsonResponse<"review_lesson_api_chapters__chapter_id__lessons__lesson_id__review_patch", 200>>(
+    "PATCH", `/api/chapters/${enc(chapterId)}/lessons/${enc(lessonId)}/review`, { ...request, expectedRecordVersion } satisfies LessonReviewRequest,
+  ).then(normalizeManagement);
 
-export async function editChapterLesson(chapterId: string, lessonId: string, request: ChapterLessonEditInput, expectedRecordVersion: number): Promise<ChapterManagement> {
-  const body: EditRequest = { ...request, expectedRecordVersion };
-  const response: JsonResponse<"edit_lesson_api_chapters__chapter_id__lessons__lesson_id__put", 200> = await parse(
-    await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/lessons/${encodeURIComponent(lessonId)}`, {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    }),
-  );
-  return normalizeManagement(response);
-}
+export const publishChapter = (chapterId: string) =>
+  apiSend<JsonResponse<"publish_chapter_api_chapters__chapter_id__publish_post", 201>>("POST", `/api/chapters/${enc(chapterId)}/publish`);
 
-export async function reviewChapterLesson(chapterId: string, lessonId: string, request: Omit<LessonReviewRequest, "expectedRecordVersion">, expectedRecordVersion: number): Promise<ChapterManagement> {
-  const body: LessonReviewRequest = { ...request, expectedRecordVersion };
-  const response: JsonResponse<"review_lesson_api_chapters__chapter_id__lessons__lesson_id__review_patch", 200> = await parse(
-    await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/lessons/${encodeURIComponent(lessonId)}/review`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    }),
-  );
-  return normalizeManagement(response);
-}
+export const loadPublishedChapter = (chapterId: string, publicationId?: string, signal?: AbortSignal) =>
+  apiGet<JsonResponse<"get_published_chapter_api_chapters__chapter_id__published_get", 200>>(
+    `/api/chapters/${enc(chapterId)}/published${qs({ publicationId })}`, signal,
+  ).then(normalizePublishedChapter);
 
-export async function publishChapter(chapterId: string) {
-  const response: JsonResponse<"publish_chapter_api_chapters__chapter_id__publish_post", 201> = await parse(
-    await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/publish`, { method: "POST" }),
-  );
-  return response;
-}
-
-export async function loadPublishedChapter(chapterId: string, publicationId?: string, signal?: AbortSignal): Promise<PublishedChapter> {
-  const query = publicationId ? `?publicationId=${encodeURIComponent(publicationId)}` : "";
-  const response: JsonResponse<"get_published_chapter_api_chapters__chapter_id__published_get", 200> = await parse(
-    await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/published${query}`, { cache: "no-store", signal }),
-  );
-  return normalizePublishedChapter(response);
-}
-
-export async function submitChapterAttempt(chapterId: string, request: ChapterAttemptInput): Promise<ChapterAttemptResult> {
+export const submitChapterAttempt = (chapterId: string, request: ChapterAttemptInput) => {
   const body: AttemptRequest = {
-    attemptId: request.attemptId,
-    lessonId: request.lessonId,
-    questionId: request.questionId,
-    learnerId: request.learnerId || currentLearnerId(),
-    publicationId: request.publicationId,
-    answer: request.answer,
-    evidenceRefs: request.evidenceRefs.map((reference) => ({
-      sourceRevisionId: reference.sourceRevisionId,
-      page: reference.page,
-      ...(reference.regionId ? { regionId: reference.regionId } : {}),
-      ...(reference.sentenceId ? { sentenceId: reference.sentenceId } : {}),
-      ...(reference.quote ? { quote: reference.quote } : {}),
-    })),
+    attemptId: request.attemptId, lessonId: request.lessonId, questionId: request.questionId,
+    learnerId: request.learnerId || currentLearnerId(), publicationId: request.publicationId,
+    answer: request.answer, evidenceRefs: request.evidenceRefs.map((r) => ({ ...pickEvidence(r) })),
   };
-  const response: JsonResponse<"record_chapter_attempt_api_chapters__chapter_id__attempts_post", 200> = await parse(
-    await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/attempts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  );
-  return normalizeAttempt(response);
-}
+  return apiSend<JsonResponse<"record_chapter_attempt_api_chapters__chapter_id__attempts_post", 200>>(
+    "POST", `/api/chapters/${enc(chapterId)}/attempts`, body,
+  ).then(normalizeAttempt);
+};
 
-export async function loadChapterAttempt(chapterId: string, attemptId: string): Promise<ChapterAttemptResult> {
-  const response: JsonResponse<"get_chapter_attempt_api_chapters__chapter_id__attempts__attempt_id__get", 200> = await parse(await fetch(
-    `/api/chapters/${encodeURIComponent(chapterId)}/attempts/${encodeURIComponent(attemptId)}`, { cache: "no-store" },
-  ));
-  return normalizeAttempt(response);
-}
+export const loadChapterAttempt = (chapterId: string, attemptId: string) =>
+  apiGet<JsonResponse<"get_chapter_attempt_api_chapters__chapter_id__attempts__attempt_id__get", 200>>(
+    `/api/chapters/${enc(chapterId)}/attempts/${enc(attemptId)}`,
+  ).then(normalizeAttempt);
 
-export async function loadChapterAttemptForReview(chapterId: string, attemptId: string): Promise<ChapterAttemptResult> {
-  const response: JsonResponse<"get_chapter_attempt_for_review_api_chapters__chapter_id__review_attempts__attempt_id__get", 200> = await parse(await fetch(
-    `/api/chapters/${encodeURIComponent(chapterId)}/review-attempts/${encodeURIComponent(attemptId)}`, { cache: "no-store" },
-  ));
-  return normalizeAttempt(response);
-}
+export const loadChapterAttemptForReview = (chapterId: string, attemptId: string) =>
+  apiGet<JsonResponse<"get_chapter_attempt_for_review_api_chapters__chapter_id__review_attempts__attempt_id__get", 200>>(
+    `/api/chapters/${enc(chapterId)}/review-attempts/${enc(attemptId)}`,
+  ).then(normalizeAttempt);
 
-export async function reviewChapterAttempt(chapterId: string, attemptId: string, request: ChapterAttemptReviewInput): Promise<ChapterAttemptResult> {
-  const response: JsonResponse<"review_chapter_attempt_api_chapters__chapter_id__attempts__attempt_id__review_patch", 200> = await parse(await fetch(
-    `/api/chapters/${encodeURIComponent(chapterId)}/attempts/${encodeURIComponent(attemptId)}/review`,
-    { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
-  ));
-  return normalizeAttempt(response);
-}
+export const reviewChapterAttempt = (chapterId: string, attemptId: string, request: ChapterAttemptReviewInput) =>
+  apiSend<JsonResponse<"review_chapter_attempt_api_chapters__chapter_id__attempts__attempt_id__review_patch", 200>>(
+    "PATCH", `/api/chapters/${enc(chapterId)}/attempts/${enc(attemptId)}/review`, request,
+  ).then(normalizeAttempt);
 
-/** Remove a course from the studio without deleting its source or history. */
-export async function deleteChapter(chapterId: string): Promise<void> {
-  await parse(await fetch(`/api/chapters/${encodeURIComponent(chapterId)}`, { method: "DELETE" }));
-}
+export const deleteChapter = async (chapterId: string): Promise<void> => {
+  await apiSend("DELETE", `/api/chapters/${enc(chapterId)}`);
+};

@@ -1,29 +1,16 @@
 import type { QuestionPayload } from "../types/question";
 import type {
-  BatchProcessResult,
-  BackgroundJob,
-  FullPaperResult,
-  FullPaperSummary,
-  LibraryItem,
-  PdfUploadTask,
-  QuestionEditRequest,
-  QuestionEditResult,
-  QuestionRegenerationResult,
-  QuestionReviewItem,
-  QuestionRevisionActivateResult,
-  QuestionStageRerunResult,
-  RevisionSummary,
-  TextbookImportResult,
+  BatchProcessResult, BackgroundJob, FullPaperResult, FullPaperSummary, LibraryItem, PdfUploadTask,
+  QuestionEditRequest, QuestionEditResult, QuestionRegenerationResult, QuestionReviewItem,
+  QuestionRevisionActivateResult, QuestionStageRerunResult, RevisionSummary, TextbookImportResult,
 } from "../types/textbook";
-import { GeneratedSuccess, parse } from "./client";
+import { apiGet, apiSend, enc, GeneratedSuccess, parse, qs } from "./client";
 
 type GeneratedQuestionRepairResponse = GeneratedSuccess<"regenerate_question_api_uploads__upload_id__questions__question_source_key__regenerate_post">;
 type GeneratedQuestionEditResponse = GeneratedSuccess<"edit_question_api_uploads__upload_id__questions__question_source_key__patch">;
 type GeneratedQuestionRevisionActivateResponse = GeneratedSuccess<"activate_question_revision_api_uploads__upload_id__questions__question_source_key__revisions__revision_id__activate_post">;
 
-export async function loadQuestion(): Promise<QuestionPayload> {
-  return parse<QuestionPayload>(await fetch("/api/question"));
-}
+export const loadQuestion = () => fetch("/api/question").then((r) => parse<QuestionPayload>(r));
 
 export async function importTextbook(file: File, sourceText = ""): Promise<TextbookImportResult> {
   const body = new FormData();
@@ -33,165 +20,71 @@ export async function importTextbook(file: File, sourceText = ""): Promise<Textb
   return parse<TextbookImportResult>(await fetch("/api/textbook/import", { method: "POST", body }));
 }
 
-export async function initPdfUpload(file: File, chunkSize: number, sourceText = ""): Promise<PdfUploadTask> {
-  return parse<PdfUploadTask>(await fetch("/api/uploads/init", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      filename: file.name,
-      size: file.size,
-      contentType: file.type || "application/pdf",
-      chunkSize,
-      totalChunks: Math.ceil(file.size / chunkSize),
-      sourceText,
-    }),
-  }));
-}
+export const initPdfUpload = (file: File, chunkSize: number, sourceText = "") =>
+  apiSend<PdfUploadTask>("POST", "/api/uploads/init", {
+    filename: file.name, size: file.size, contentType: file.type || "application/pdf",
+    chunkSize, totalChunks: Math.ceil(file.size / chunkSize), sourceText,
+  });
 
-export async function uploadPdfChunk(uploadId: string, index: number, chunk: Blob) {
-  return parse<{ index: number; received: number; uploadedCount: number }>(
-    await fetch(`/api/uploads/${uploadId}/chunks/${index}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: chunk,
-    }),
+export const uploadPdfChunk = (uploadId: string, index: number, chunk: Blob) =>
+  fetch(`/api/uploads/${uploadId}/chunks/${index}`, {
+    method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: chunk,
+  }).then((r) => parse<{ index: number; received: number; uploadedCount: number }>(r));
+
+export const loadPdfUploadStatus = (uploadId: string) => apiGet<PdfUploadTask>(`/api/uploads/${uploadId}/status`);
+export const completePdfUpload = (uploadId: string) =>
+  apiSend<BackgroundJob<TextbookImportResult>>("POST", `/api/uploads/${uploadId}/complete?autoDetect=true`);
+export const loadBackgroundJob = <T = unknown>(jobId: string) => apiGet<BackgroundJob<T>>(`/api/jobs/${enc(jobId)}`);
+export const cancelBackgroundJob = <T = unknown>(jobId: string) => apiSend<BackgroundJob<T>>("POST", `/api/jobs/${enc(jobId)}/cancel`);
+export const retryBackgroundJob = <T = unknown>(jobId: string) => apiSend<BackgroundJob<T>>("POST", `/api/jobs/${enc(jobId)}/retry`);
+
+export async function processPdfBatch(uploadId: string, batchId: string, force = false, refreshOcr = false): Promise<BatchProcessResult> {
+  let job = await apiSend<BackgroundJob<BatchProcessResult>>(
+    "POST", `/api/uploads/${uploadId}/batches/${batchId}/process${qs({ force, refreshOcr })}`,
   );
-}
-
-export async function loadPdfUploadStatus(uploadId: string): Promise<PdfUploadTask> {
-  return parse<PdfUploadTask>(await fetch(`/api/uploads/${uploadId}/status`, { cache: "no-store" }));
-}
-
-export async function completePdfUpload(uploadId: string): Promise<BackgroundJob<TextbookImportResult>> {
-  return parse<BackgroundJob<TextbookImportResult>>(await fetch(`/api/uploads/${uploadId}/complete?autoDetect=true`, { method: "POST" }));
-}
-
-export async function loadBackgroundJob<T = unknown>(jobId: string): Promise<BackgroundJob<T>> {
-  return parse<BackgroundJob<T>>(await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" }));
-}
-
-export async function cancelBackgroundJob<T = unknown>(jobId: string): Promise<BackgroundJob<T>> {
-  return parse<BackgroundJob<T>>(await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
-}
-
-export async function retryBackgroundJob<T = unknown>(jobId: string): Promise<BackgroundJob<T>> {
-  return parse<BackgroundJob<T>>(await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" }));
-}
-
-export async function processPdfBatch(
-  uploadId: string,
-  batchId: string,
-  force = false,
-  refreshOcr = false,
-): Promise<BatchProcessResult> {
-  const queued = await parse<BackgroundJob<BatchProcessResult>>(
-    await fetch(`/api/uploads/${uploadId}/batches/${batchId}/process?force=${force}&refreshOcr=${refreshOcr}`, { method: "POST" }),
-  );
-  let job = queued;
   while (job.status === "queued" || job.status === "running") {
     await new Promise((resolve) => window.setTimeout(resolve, 800));
-    job = await loadBackgroundJob<BatchProcessResult>(queued.jobId);
+    job = await loadBackgroundJob<BatchProcessResult>(job.jobId);
   }
-  if (job.status !== "succeeded" || !job.result) {
-    throw new Error(job.lastError?.message || job.message || "批次处理失败");
-  }
+  if (job.status !== "succeeded" || !job.result) throw new Error(job.lastError?.message || job.message || "批次处理失败");
   return job.result;
 }
 
-export async function generateFullPaper(uploadId: string): Promise<BackgroundJob<FullPaperResult>> {
-  return parse<BackgroundJob<FullPaperResult>>(
-    await fetch(`/api/uploads/${encodeURIComponent(uploadId)}/full-paper`, { method: "POST" }),
+export const generateFullPaper = (uploadId: string) =>
+  apiSend<BackgroundJob<FullPaperResult>>("POST", `/api/uploads/${enc(uploadId)}/full-paper`);
+
+export const loadFullPaperSummary = (uploadId: string) =>
+  apiGet<{ uploadId: string; job: BackgroundJob<FullPaperResult> | null; summary: FullPaperSummary; questionPayloads: QuestionPayload[] }>(
+    `/api/uploads/${enc(uploadId)}/full-paper/summary`,
   );
-}
 
-export async function loadFullPaperSummary(uploadId: string): Promise<{
-  uploadId: string;
-  job: BackgroundJob<FullPaperResult> | null;
-  summary: FullPaperSummary;
-  questionPayloads: QuestionPayload[];
-}> {
-  return parse(await fetch(`/api/uploads/${encodeURIComponent(uploadId)}/full-paper/summary`, { cache: "no-store" }));
-}
+const qUrl = (uploadId: string, key: string, suffix = "") => `/api/uploads/${enc(uploadId)}/questions/${enc(key)}${suffix}`;
 
-export async function regenerateQuestion(
-  uploadId: string,
-  sourceQuestionKey: string,
-  refreshOcr = false,
-): Promise<QuestionRegenerationResult> {
-  return parse<QuestionRegenerationResult & GeneratedQuestionRepairResponse>(
-    await fetch(
-      `/api/uploads/${encodeURIComponent(uploadId)}/questions/${encodeURIComponent(sourceQuestionKey)}/regenerate?refreshOcr=${refreshOcr}`,
-      { method: "POST" },
-    ),
+export const regenerateQuestion = (uploadId: string, key: string, refreshOcr = false) =>
+  apiSend<QuestionRegenerationResult & GeneratedQuestionRepairResponse>("POST", qUrl(uploadId, key, `/regenerate${qs({ refreshOcr })}`));
+
+export const loadReviewQueue = (uploadId: string) =>
+  apiGet<{ uploadId: string; items: QuestionReviewItem[] }>(`/api/uploads/${enc(uploadId)}/review-queue`);
+
+export const rerunQuestionStage = (uploadId: string, key: string, stage: "extraction" | "solution" | "verification" | "tutor-script") =>
+  apiSend<QuestionStageRerunResult>("POST", qUrl(uploadId, key, `/stages/${enc(stage)}/rerun`));
+
+export const loadQuestionReview = (uploadId: string, key: string) =>
+  apiGet<QuestionReviewItem>(`/api/uploads/${enc(uploadId)}/review-queue/${enc(key)}`);
+
+export const editQuestion = (uploadId: string, key: string, patch: QuestionEditRequest) =>
+  apiSend<QuestionEditResult & GeneratedQuestionEditResponse>("PATCH", qUrl(uploadId, key), patch);
+
+export const listQuestionRevisions = (uploadId: string, key: string) =>
+  apiGet<RevisionSummary[]>(qUrl(uploadId, key, "/revisions"));
+
+export const activateQuestionRevision = (uploadId: string, key: string, revisionId: string) =>
+  apiSend<QuestionRevisionActivateResult & GeneratedQuestionRevisionActivateResponse>(
+    "POST", qUrl(uploadId, key, `/revisions/${enc(revisionId)}/activate`),
   );
-}
 
-export async function loadReviewQueue(uploadId: string): Promise<{ uploadId: string; items: QuestionReviewItem[] }> {
-  return parse(await fetch(`/api/uploads/${encodeURIComponent(uploadId)}/review-queue`, { cache: "no-store" }));
-}
-
-export async function rerunQuestionStage(
-  uploadId: string,
-  sourceQuestionKey: string,
-  stage: "extraction" | "solution" | "verification" | "tutor-script",
-): Promise<QuestionStageRerunResult> {
-  return parse(await fetch(
-    `/api/uploads/${encodeURIComponent(uploadId)}/questions/${encodeURIComponent(sourceQuestionKey)}/stages/${encodeURIComponent(stage)}/rerun`,
-    { method: "POST" },
-  ));
-}
-
-export async function loadQuestionReview(uploadId: string, sourceQuestionKey: string): Promise<QuestionReviewItem> {
-  return parse<QuestionReviewItem>(await fetch(
-    `/api/uploads/${encodeURIComponent(uploadId)}/review-queue/${encodeURIComponent(sourceQuestionKey)}`,
-    { cache: "no-store" },
-  ));
-}
-
-/** 人工编辑题目内容字段；绑定 baseRevisionId 做乐观并发，冲突时服务端返回 409。 */
-export async function editQuestion(
-  uploadId: string,
-  sourceQuestionKey: string,
-  patch: QuestionEditRequest,
-): Promise<QuestionEditResult> {
-  return parse<QuestionEditResult & GeneratedQuestionEditResponse>(await fetch(
-    `/api/uploads/${encodeURIComponent(uploadId)}/questions/${encodeURIComponent(sourceQuestionKey)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    },
-  ));
-}
-
-export async function listQuestionRevisions(uploadId: string, sourceQuestionKey: string): Promise<RevisionSummary[]> {
-  return parse<RevisionSummary[]>(await fetch(
-    `/api/uploads/${encodeURIComponent(uploadId)}/questions/${encodeURIComponent(sourceQuestionKey)}/revisions`,
-    { cache: "no-store" },
-  ));
-}
-
-/** 把题目当前展示版本回滚/指向某个历史修订，不会新增 revision。 */
-export async function activateQuestionRevision(
-  uploadId: string,
-  sourceQuestionKey: string,
-  revisionId: string,
-): Promise<QuestionRevisionActivateResult> {
-  return parse<QuestionRevisionActivateResult & GeneratedQuestionRevisionActivateResponse>(await fetch(
-    `/api/uploads/${encodeURIComponent(uploadId)}/questions/${encodeURIComponent(sourceQuestionKey)}/revisions/${encodeURIComponent(revisionId)}/activate`,
-    { method: "POST" },
-  ));
-}
-
-export async function loadLibrary(): Promise<LibraryItem[]> {
-  const response = await parse<{ items: LibraryItem[] }>(await fetch("/api/library", { cache: "no-store" }));
-  return response.items;
-}
-
-export async function loadLibraryItem(uploadId: string): Promise<TextbookImportResult> {
-  return parse<TextbookImportResult>(await fetch(`/api/library/${uploadId}`, { cache: "no-store" }));
-}
-
-export async function deleteLibraryItem(uploadId: string): Promise<void> {
-  await parse<{ status: string }>(await fetch(`/api/library/${uploadId}`, { method: "DELETE" }));
-}
+export const loadLibrary = () => apiGet<{ items: LibraryItem[] }>("/api/library").then((r) => r.items);
+export const loadLibraryItem = (uploadId: string) => apiGet<TextbookImportResult>(`/api/library/${uploadId}`);
+export const deleteLibraryItem = async (uploadId: string): Promise<void> => {
+  await apiSend<{ status: string }>("DELETE", `/api/library/${uploadId}`);
+};

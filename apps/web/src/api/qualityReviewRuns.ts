@@ -1,123 +1,59 @@
-import { parse } from "./client";
+import { apiGet, apiSend, enc } from "./client";
 
-export type QualityReviewModel = {
-  provider: string;
-  label: string;
-  available: boolean;
-  models: string[];
-  detail: string;
-};
+export type QualityReviewModel = { provider: string; label: string; available: boolean; models: string[]; detail: string };
 
 export type QualityReviewArm = {
-  arm: "A" | "B";
-  status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
-  output: Record<string, unknown> | null;
-  durationMs: number | null;
-  promptTokens: number | null;
-  outputTokens: number | null;
-  cost: number | null;
-  error: { message: string } | null;
-  actualProvider?: string | null;
-  actualModel?: string | null;
+  arm: "A" | "B"; status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  output: Record<string, unknown> | null; durationMs: number | null; promptTokens: number | null;
+  outputTokens: number | null; cost: number | null; error: { message: string } | null;
+  actualProvider?: string | null; actualModel?: string | null;
 };
 
 export type QualityReviewRunCase = {
-  caseId: string;
-  ordinal: number;
-  recordVersion: number;
-  sourceKind: string;
-  sourceFingerprint: string;
-  inputFingerprint: string;
-  outputFingerprint: string;
+  caseId: string; ordinal: number; recordVersion: number; sourceKind: string;
+  sourceFingerprint: string; inputFingerprint: string; outputFingerprint: string;
   snapshot: {
-    source: Record<string, unknown>;
-    sourceLocator: Record<string, unknown>;
-    sourcePage: number | null;
-    input: Record<string, unknown>;
-    expected: Record<string, unknown>;
-    actual: Record<string, unknown>;
+    source: Record<string, unknown>; sourceLocator: Record<string, unknown>; sourcePage: number | null;
+    input: Record<string, unknown>; expected: Record<string, unknown>; actual: Record<string, unknown>;
   };
   arms: Partial<Record<"A" | "B", QualityReviewArm>>;
 };
 
 export type QualityReviewRating = {
-  caseId: string;
-  actorId: string;
-  actorKind: string;
-  identityVerified: boolean;
-  aPass: boolean;
-  bPass: boolean;
-  preferred: "A" | "B" | "tie" | "neither";
-  rationale: string;
+  caseId: string; actorId: string; actorKind: string; identityVerified: boolean;
+  aPass: boolean; bPass: boolean; preferred: "A" | "B" | "tie" | "neither"; rationale: string;
 };
 
 export type QualityReviewRun = {
-  runId: string;
-  taskInstruction: string;
-  status: "queued" | "running" | "completed" | "failed" | "cancelled";
-  cancelRequested: boolean;
-  perCallTimeoutSeconds: number;
-  totalBudgetSeconds: number;
-  maxOutputTokens: number;
-  error: { message: string } | null;
-  cases: QualityReviewRunCase[];
-  ratings: QualityReviewRating[];
-  blind: boolean;
-  models: { baseline: { provider: string; model: string }; candidate: { provider: string; model: string } } | null;
+  runId: string; taskInstruction: string; status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  cancelRequested: boolean; perCallTimeoutSeconds: number; totalBudgetSeconds: number; maxOutputTokens: number;
+  error: { message: string } | null; cases: QualityReviewRunCase[]; ratings: QualityReviewRating[];
+  blind: boolean; models: { baseline: { provider: string; model: string }; candidate: { provider: string; model: string } } | null;
 };
 
 export type QualityReviewRunCreate = {
-  caseIds: string[];
-  taskInstruction: string;
-  baseline: { provider: string; model: string };
-  candidate: { provider: string; model: string };
-  perCallTimeoutSeconds: number;
-  totalBudgetSeconds: number;
-  maxOutputTokens: number;
+  caseIds: string[]; taskInstruction: string;
+  baseline: { provider: string; model: string }; candidate: { provider: string; model: string };
+  perCallTimeoutSeconds: number; totalBudgetSeconds: number; maxOutputTokens: number;
 };
 
-export async function listQualityReviewRunModels(): Promise<QualityReviewModel[]> {
-  const payload = await parse<{ providers?: QualityReviewModel[] }>(await fetch("/api/quality-review-runs/models", { cache: "no-store" }));
-  return Array.isArray(payload.providers) ? payload.providers : [];
-}
+export const listQualityReviewRunModels = () =>
+  apiGet<{ providers?: QualityReviewModel[] }>("/api/quality-review-runs/models").then((p) => (Array.isArray(p.providers) ? p.providers : []));
 
-export async function listQualityReviewRuns(): Promise<QualityReviewRun[]> {
-  const payload = await parse<{ items?: QualityReviewRun[] }>(await fetch("/api/quality-review-runs", { cache: "no-store" }));
-  return Array.isArray(payload.items) ? payload.items : [];
-}
+export const listQualityReviewRuns = () =>
+  apiGet<{ items?: QualityReviewRun[] }>("/api/quality-review-runs").then((p) => (Array.isArray(p.items) ? p.items : []));
 
-export async function getQualityReviewRun(runId: string): Promise<QualityReviewRun> {
-  return parse<QualityReviewRun>(await fetch(`/api/quality-review-runs/${encodeURIComponent(runId)}`, { cache: "no-store" }));
-}
+export const getQualityReviewRun = (runId: string) => apiGet<QualityReviewRun>(`/api/quality-review-runs/${enc(runId)}`);
+export const createQualityReviewRun = (input: QualityReviewRunCreate) => apiSend<QualityReviewRun>("POST", "/api/quality-review-runs", input);
+export const cancelQualityReviewRun = (runId: string) =>
+  apiSend<{ run: QualityReviewRun }>("POST", `/api/quality-review-runs/${enc(runId)}/cancel`).then((p) => p.run);
 
-export async function createQualityReviewRun(input: QualityReviewRunCreate): Promise<QualityReviewRun> {
-  return parse<QualityReviewRun>(await fetch("/api/quality-review-runs", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  }));
-}
-
-export async function cancelQualityReviewRun(runId: string): Promise<QualityReviewRun> {
-  const payload = await parse<{ run: QualityReviewRun }>(await fetch(`/api/quality-review-runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" }));
-  return payload.run;
-}
-
-export async function rateQualityReviewCase(
+export const rateQualityReviewCase = (
   runId: string,
   input: { caseId: string; aPass: boolean; bPass: boolean; preferred: QualityReviewRating["preferred"]; rationale: string },
-): Promise<QualityReviewRun> {
-  return parse<QualityReviewRun>(await fetch(`/api/quality-review-runs/${encodeURIComponent(runId)}/ratings`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  }));
-}
+) => apiSend<QualityReviewRun>("POST", `/api/quality-review-runs/${enc(runId)}/ratings`, input);
 
-export async function getQualityReviewRunStatistics(runId: string): Promise<Record<string, unknown>> {
-  return parse(await fetch(`/api/quality-review-runs/${encodeURIComponent(runId)}/summary`, { cache: "no-store" }));
-}
+export const getQualityReviewRunStatistics = (runId: string) =>
+  apiGet<Record<string, unknown>>(`/api/quality-review-runs/${enc(runId)}/summary`);
 
-export async function getQualityReviewGoldExport(): Promise<Record<string, unknown>> {
-  return parse(await fetch("/api/quality-review-runs/gold-export", { cache: "no-store" }));
-}
+export const getQualityReviewGoldExport = () => apiGet<Record<string, unknown>>("/api/quality-review-runs/gold-export");
