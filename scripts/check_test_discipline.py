@@ -36,7 +36,6 @@ ALLOWED_MOCK_FILES = {
     # 命令发现和可选渲染依赖），不 mock报告聚合逻辑；聚合行为（ok 只看非 optional 项、
     # 任何探测异常都收敛成失败记录）在明确的探测结果上验证。
     "test_dependency_preflight.py",
-    "test_evaluation_judge_cli.py",
     "test_model_call_metrics.py",
     "test_model_runtime.py",
     "test_ocr_runtime.py",

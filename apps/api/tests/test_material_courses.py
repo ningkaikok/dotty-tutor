@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import time
 import unittest
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, StreamObject
 
 from application.job_worker import JobExecutionContext
 from application.services.chapter_courses import ChapterCourseService
@@ -19,7 +21,25 @@ from persistence.app_store import AppStore
 from persistence.job_store import JobStore
 from routers.chapter_routes import build_chapter_router
 from tests.postgres_test_support import PostgresTestCase
-from tests.test_chapter_real_sources import _make_pdf
+
+
+def _make_pdf(path: Path, text: str) -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    }))
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+    })
+    stream = StreamObject()
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").encode("ascii")
+    stream.set_data(b"BT /F1 12 Tf 72 720 Td (" + escaped + b") Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    with path.open("wb") as output:
+        writer.write(output)
 
 
 class MaterialRecognitionTests(unittest.TestCase):

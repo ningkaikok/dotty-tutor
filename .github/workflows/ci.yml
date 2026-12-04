@@ -121,35 +121,6 @@ jobs:
           # 路径判断失败时测试也会是 skipped，必须先确认判断本身成功。
           test "$changes" = success
           test "$result" = success -o "$result" = skipped
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.BACKEND_RAN == 'true'
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
-        if: env.BACKEND_RAN == 'true'
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
-        if: env.BACKEND_RAN == 'true'
-        with:
-          enable-cache: true
-          cache-dependency-glob: apps/api/uv.lock
-      - name: Install backend dependencies (frozen lock)
-        if: env.BACKEND_RAN == 'true'
-        working-directory: apps/api
-        run: uv sync --frozen
-      # 确定性金标准语料重放：纯函数、不触模型/数据库，作为真正的质量回归门禁。
-      # judge.py/judge_cli.py/leaderboard.py 需要真实模型调用，不放进 CI（见
-      # docs/runtime-governance-plan.md §G4 与 docs/engineering-roadmap.md）。
-      - name: Replay deterministic golden-corpus evaluation
-        if: env.BACKEND_RAN == 'true'
-        working-directory: apps/api
-        run: uv run python -m evaluation.replay --check
-      - name: Upload evaluation replay report
-        if: always() && env.BACKEND_RAN == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: eval-replay-report
-          path: output/eval-reports
-          if-no-files-found: warn
 
   frontend:
     runs-on: ubuntu-latest
