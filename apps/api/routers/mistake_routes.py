@@ -25,8 +25,28 @@ ALLOWED_IMAGE_MIME_TYPES = {
     "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif",
     "image/gif", "image/bmp", "image/tiff",
 }
+_IMPORT_JOB_KEYS = (
+    "jobId", "status", "progress", "message", "attemptCount", "maxAttempts",
+    "cancelRequested", "lastError", "result", "createdAt", "updatedAt",
+    "startedAt", "completedAt",
+)
 RecognizeMistake = Callable[[Path, str, Path, str], tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any], dict[str, Any]]]
 ArchiveCleanup = Callable[[str, str], int | None]
+
+
+async def _read_mistake_image(file: UploadFile) -> tuple[str, str, str, bytes]:
+    filename = Path(file.filename or "mistake-image").name
+    suffix = Path(filename).suffix.lower()
+    content_type = (file.content_type or "").lower()
+    if content_type not in ALLOWED_IMAGE_MIME_TYPES and suffix not in ALLOWED_IMAGE_SUFFIXES:
+        raise HTTPException(status_code=415, detail="错题录入目前只支持单张图片")
+    content = await file.read(MAX_MISTAKE_IMAGE_BYTES + 1)
+    await file.close()
+    if not content:
+        raise HTTPException(status_code=400, detail="上传图片不能为空")
+    if len(content) > MAX_MISTAKE_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="错题图片不能超过 10 MB")
+    return filename, suffix, content_type, content
 
 
 def build_mistake_router(
@@ -36,10 +56,23 @@ def build_mistake_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api/mistakes", tags=["mistakes"])
 
-    def persist_capture_files(learner_id: str, mistake_id: str, directory: Path) -> None:
+    def persist_or_503(learner_id: str, mistake_id: str, directory: Path, label: str) -> None:
         persist = getattr(store, "persist_capture_files", None)
-        if callable(persist):
+        if not callable(persist):
+            return
+        try:
             persist(learner_id, mistake_id, directory)
+        except Exception as error:
+            shutil.rmtree(directory, ignore_errors=True)
+            detail = str(error) if isinstance(error, (ValueError, FileStorageError)) else "请稍后重试"
+            raise HTTPException(status_code=503, detail=f"{label}未能完成远端持久化：{detail}") from error
+
+    def require_owned_mistake(request: Request, mistake_id: str) -> dict[str, Any]:
+        item = store.get(mistake_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="错题不存在")
+        require_owner(request, str(item.get("learnerId") or ""))
+        return item
 
     @router.post("/import")
     async def import_mistake(
@@ -50,57 +83,28 @@ def build_mistake_router(
         learnerId: str | None = Form(default=None, min_length=1, max_length=128),
     ) -> dict[str, Any]:
         learnerId = learner_for_request(request, learnerId)
-        filename = Path(file.filename or "mistake-image").name
-        suffix = Path(filename).suffix.lower()
-        content_type = (file.content_type or "").lower()
-        if content_type not in ALLOWED_IMAGE_MIME_TYPES and suffix not in ALLOWED_IMAGE_SUFFIXES:
-            raise HTTPException(status_code=415, detail="错题录入目前只支持单张图片")
-        content = await file.read(MAX_MISTAKE_IMAGE_BYTES + 1)
-        await file.close()
-        if not content:
-            raise HTTPException(status_code=400, detail="上传图片不能为空")
-        if len(content) > MAX_MISTAKE_IMAGE_BYTES:
-            raise HTTPException(status_code=413, detail="错题图片不能超过 10 MB")
-
+        filename, suffix, content_type, content = await _read_mistake_image(file)
         mistake_id = uuid.uuid4().hex
         directory = store.item_directory(mistake_id)
         source_path = directory / f"source{suffix or '.jpg'}"
         source_path.write_bytes(content)
-        try:
-            persist_capture_files(learnerId, mistake_id, directory)
-        except Exception as error:
-            shutil.rmtree(directory, ignore_errors=True)
-            detail = str(error) if isinstance(error, (ValueError, FileStorageError)) else "请稍后重试"
-            raise HTTPException(status_code=503, detail=f"错题原图未能完成远端持久化：{detail}") from error
-        asset_directory = directory / "assets"
-        asset_prefix = f"/api/mistakes/{mistake_id}/assets"
+        persist_or_503(learnerId, mistake_id, directory, "错题原图")
         log_event("mistake.import.started", mistake_id=mistake_id, filename=filename, size_bytes=len(content))
         try:
             payload, guide_cards, ocr_run, model_run = recognize(
-                source_path,
-                sourceText,
-                asset_directory,
-                asset_prefix,
+                source_path, sourceText, directory / "assets", f"/api/mistakes/{mistake_id}/assets",
             )
         except Exception as error:
             log_event(
                 "mistake.import.failed",
-                level=40,
-                mistake_id=mistake_id,
-                error_type=type(error).__name__,
-                error=str(error)[:300],
-                exc_info=True,
+                level=40, mistake_id=mistake_id, error_type=type(error).__name__,
+                error=str(error)[:300], exc_info=True,
             )
             shutil.rmtree(directory, ignore_errors=True)
             raise HTTPException(status_code=422, detail=f"错题识别失败：{error}") from error
 
         question = payload.get("question", {})
-        try:
-            persist_capture_files(learnerId, mistake_id, directory)
-        except Exception as error:
-            shutil.rmtree(directory, ignore_errors=True)
-            detail = str(error) if isinstance(error, (ValueError, FileStorageError)) else "请稍后重试"
-            raise HTTPException(status_code=503, detail=f"错题识别素材未能完成远端持久化：{detail}") from error
+        persist_or_503(learnerId, mistake_id, directory, "错题识别素材")
         now = time.time()
         item = store.create({
             "mistakeId": mistake_id,
@@ -128,7 +132,7 @@ def build_mistake_router(
             ocr_provider=ocr_run.get("provider"),
             model_provider=model_run.get("provider"),
         )
-        return _public_item(item)
+        return student_mistake_item(item)
 
     @router.post("/import-jobs", status_code=202)
     async def queue_mistake_import(
@@ -139,8 +143,8 @@ def build_mistake_router(
         learnerId: str | None = Form(default=None, min_length=1, max_length=128),
         captureId: str = Form(..., min_length=1, max_length=128),
     ) -> dict[str, Any]:
-        learnerId = learner_for_request(request, learnerId)
         """Persist the capture and enqueue OCR/model work on the shared Worker."""
+        learnerId = learner_for_request(request, learnerId)
         if job_store is None:
             raise HTTPException(status_code=503, detail="错题后台任务暂不可用")
         capture_id = captureId.strip()
@@ -152,17 +156,7 @@ def build_mistake_router(
             await file.close()
             return _import_job_response(existing, capture_id)
 
-        filename = Path(file.filename or "mistake-image").name
-        suffix = Path(filename).suffix.lower()
-        content_type = (file.content_type or "").lower()
-        _validate_image_upload(filename, suffix, content_type)
-        content = await file.read(MAX_MISTAKE_IMAGE_BYTES + 1)
-        await file.close()
-        if not content:
-            raise HTTPException(status_code=400, detail="上传图片不能为空")
-        if len(content) > MAX_MISTAKE_IMAGE_BYTES:
-            raise HTTPException(status_code=413, detail="错题图片不能超过 10 MB")
-
+        filename, suffix, content_type, content = await _read_mistake_image(file)
         mistake_id = mistake_id_for_capture(capture_id, learnerId)
         job_id = uuid.uuid4().hex
         directory = store.item_directory(mistake_id) / job_id
@@ -170,12 +164,7 @@ def build_mistake_router(
         try:
             directory.mkdir(parents=True, exist_ok=True)
             source_path.write_bytes(content)
-            try:
-                persist_capture_files(learnerId, mistake_id, directory)
-            except Exception as error:
-                shutil.rmtree(directory, ignore_errors=True)
-                detail = str(error) if isinstance(error, (ValueError, FileStorageError)) else "请稍后重试"
-                raise HTTPException(status_code=503, detail=f"错题原图未能完成远端持久化：{detail}") from error
+            persist_or_503(learnerId, mistake_id, directory, "错题原图")
             job = job_store.create_job(
                 "mistake.image.import",
                 {
@@ -186,8 +175,6 @@ def build_mistake_router(
                     "contentType": content_type or "application/octet-stream",
                     "sourceText": sourceText,
                     "originalAnswer": originalAnswer,
-                    # Background jobs survive data-root relocation. The Worker
-                    # rebuilds this pointer under its current DOTTY_DATA_DIR.
                     "sourcePath": f"mistakes/{mistake_id}/{job_id}/{source_path.name}",
                     "jobId": job_id,
                     "runtimeSnapshot": current_job_runtime_snapshot(),
@@ -200,74 +187,59 @@ def build_mistake_router(
             shutil.rmtree(directory, ignore_errors=True)
             raise
         if job["jobId"] != job_id:
-            # A concurrent request won the idempotency race; never leave the
-            # losing request's source image beside the winner's capture.
             shutil.rmtree(directory, ignore_errors=True)
         log_event(
             "mistake.import.queued",
-            capture_id=capture_id,
-            job_id=job["jobId"],
-            mistake_id=mistake_id,
-            size_bytes=len(content),
+            capture_id=capture_id, job_id=job["jobId"], mistake_id=mistake_id, size_bytes=len(content),
         )
         return _import_job_response(job, capture_id)
 
     @router.get("")
     def list_mistakes(
-        request: Request, learnerId: str | None = None, includeArchived: bool = False
+        request: Request, learnerId: str | None = None, includeArchived: bool = False,
     ) -> dict[str, Any]:
         learnerId = learner_for_request(request, learnerId)
-        return {"learnerId": learnerId, "items": [_public_item(item) for item in store.list(learnerId, include_archived=includeArchived)]}
+        return {
+            "learnerId": learnerId,
+            "items": [student_mistake_item(item) for item in store.list(learnerId, include_archived=includeArchived)],
+        }
 
     @router.get("/{mistake_id}")
     def get_mistake(request: Request, mistake_id: str) -> dict[str, Any]:
-        item = store.get(mistake_id)
-        if not item:
-            raise HTTPException(status_code=404, detail="错题不存在")
-        require_owner(request, str(item.get("learnerId") or ""))
-        return _public_item(item)
+        return student_mistake_item(require_owned_mistake(request, mistake_id))
 
     @router.patch("/{mistake_id}")
     def confirm_mistake(request: Request, mistake_id: str, confirmation: MistakeConfirmation) -> dict[str, Any]:
-        current = store.get(mistake_id)
-        if not current:
-            raise HTTPException(status_code=404, detail="错题不存在")
-        require_owner(request, current["learnerId"])
+        require_owned_mistake(request, mistake_id)
         item = store.confirm(mistake_id, confirmation.model_dump())
         if not item:
             raise HTTPException(status_code=404, detail="错题不存在")
         log_event(
             "mistake.confirmed",
-            mistake_id=mistake_id,
-            knowledge_point=item["knowledgePoint"],
-            error_reason=item["errorReason"],
+            mistake_id=mistake_id, knowledge_point=item["knowledgePoint"], error_reason=item["errorReason"],
         )
-        return _public_item(item)
+        return student_mistake_item(item)
 
     @router.patch("/{mistake_id}/archive")
     def archive_mistake(http_request: Request, mistake_id: str, request: MistakeArchiveRequest) -> dict[str, Any]:
-        current = store.get(mistake_id)
-        if not current:
-            raise HTTPException(status_code=404, detail="错题不存在")
-        require_owner(http_request, current["learnerId"])
+        require_owned_mistake(http_request, mistake_id)
         item = store.set_archived(mistake_id, request.archived)
         if not item:
             raise HTTPException(status_code=404, detail="错题不存在")
-        cleared_threads = 0
-        if request.archived and archive_cleanup:
-            cleared_threads = int(archive_cleanup(item["mistakeId"], item["learnerId"]) or 0)
+        cleared_threads = (
+            int(archive_cleanup(item["mistakeId"], item["learnerId"]) or 0)
+            if request.archived and archive_cleanup
+            else 0
+        )
         log_event(
             "mistake.archived", mistake_id=mistake_id, archived=request.archived,
             cleared_tutor_threads=cleared_threads,
         )
-        return _public_item(item)
+        return student_mistake_item(item)
 
     @router.get("/{mistake_id}/source", response_class=FileResponse)
     def get_mistake_source(request: Request, mistake_id: str) -> FileResponse:
-        item = store.get(mistake_id)
-        if not item:
-            raise HTTPException(status_code=404, detail="错题不存在")
-        require_owner(request, item["learnerId"])
+        item = require_owned_mistake(request, mistake_id)
         try:
             path = store.source_path(mistake_id)
         except FileStorageError as error:
@@ -281,18 +253,14 @@ def build_mistake_router(
         safe_name = Path(filename).name
         if safe_name != filename:
             raise HTTPException(status_code=400, detail="资源名称无效")
-        item = store.get(mistake_id)
-        if not item:
-            raise HTTPException(status_code=404, detail="错题不存在")
-        require_owner(request, str(item.get("learnerId") or ""))
+        item = require_owned_mistake(request, mistake_id)
         try:
             resolve_asset = getattr(store, "asset_path", None)
             if callable(resolve_asset):
                 path = resolve_asset(mistake_id, safe_name)
             else:
                 source_path = Path(str(item.get("sourceImagePath") or "")).expanduser().resolve()
-                expected_root = store.mistake_root.resolve()
-                path = source_path.parent / "assets" / safe_name if expected_root in source_path.parents else None
+                path = source_path.parent / "assets" / safe_name if store.mistake_root.resolve() in source_path.parents else None
         except FileStorageError as error:
             raise HTTPException(status_code=503, detail=f"错题识别图片暂不可恢复：{error}") from error
         if not isinstance(path, Path) or not path.is_file():
@@ -302,36 +270,8 @@ def build_mistake_router(
     return router
 
 
-def _public_item(item: dict[str, Any]) -> dict[str, Any]:
-    """Project a mistake record at the student API boundary.
-
-    The store deliberately keeps the full payload for server-side tutoring and grading. A
-    mistake response is a student response, however, so its payload must use the same
-    whitelist as published questions; a future diagnostic field must not become public by
-    merely being added to the store record.
-    """
-    return student_mistake_item(item)
-
-
-def _validate_image_upload(filename: str, suffix: str, content_type: str) -> None:
-    if content_type not in ALLOWED_IMAGE_MIME_TYPES and suffix not in ALLOWED_IMAGE_SUFFIXES:
-        raise HTTPException(status_code=415, detail="错题录入目前只支持单张图片")
+_public_item = student_mistake_item
 
 
 def _import_job_response(job: dict[str, Any], capture_id: str) -> dict[str, Any]:
-    return {
-        "jobId": job["jobId"],
-        "captureId": capture_id,
-        "status": job["status"],
-        "progress": job["progress"],
-        "message": job["message"],
-        "attemptCount": job["attemptCount"],
-        "maxAttempts": job["maxAttempts"],
-        "cancelRequested": job["cancelRequested"],
-        "lastError": job["lastError"],
-        "result": job["result"],
-        "createdAt": job["createdAt"],
-        "updatedAt": job["updatedAt"],
-        "startedAt": job["startedAt"],
-        "completedAt": job["completedAt"],
-    }
+    return {"captureId": capture_id, **{key: job[key] for key in _IMPORT_JOB_KEYS}}

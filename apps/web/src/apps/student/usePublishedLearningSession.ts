@@ -26,6 +26,14 @@ export interface AttemptQueueResult {
   autoMistake?: MistakeItem | null;
 }
 
+function safeStorageSet(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* online session remains usable */ }
+}
+
+function safeStorageRemove(key: string) {
+  try { localStorage.removeItem(key); } catch { /* ignore blocked storage */ }
+}
+
 async function openOrRecoverSession(
   publicationId: string,
   assignmentId: string | undefined,
@@ -38,40 +46,31 @@ async function openOrRecoverSession(
     try {
       const preferred = await loadLearningSession(preferredSessionId);
       if (isLearningSessionForScope(preferred, scope)) {
-        try { localStorage.setItem(sessionKey, preferred.sessionId); } catch { /* online session remains usable */ }
+        safeStorageSet(sessionKey, preferred.sessionId);
         return { session: preferred, replacedSessionId: "" };
       }
     } catch {
-      // A stale or cross-scope URL hint falls through to the learner-scoped
-      // pointer; the server still verifies ownership and the full session scope.
+      // Stale or cross-scope URL hint falls through to the learner-scoped pointer.
     }
   }
   let existingSessionId = "";
   let replacedSessionId = "";
-  try {
-    existingSessionId = localStorage.getItem(sessionKey) || "";
-  } catch {
-    // A session can still be used for online submissions when browser storage
-    // is blocked; the offline queue will report the storage problem explicitly.
-  }
+  try { existingSessionId = localStorage.getItem(sessionKey) || ""; } catch { /* ignore blocked storage */ }
   if (existingSessionId) {
     try {
       const session = await loadLearningSession(existingSessionId);
       if (isLearningSessionForScope(session, scope)) {
         return { session, replacedSessionId: "" };
       }
-      // A pointer can be stale or tampered with. Never let a mismatched
-      // learner/publication/assignment inherit another student's attempts.
-      try { localStorage.removeItem(sessionKey); } catch { /* ignore blocked storage */ }
+      safeStorageRemove(sessionKey);
       existingSessionId = "";
     } catch {
-      // localStorage 可能比重建后的数据库活得更久。删除失效指针，并把未发送作答绑定到新会话。
-      try { localStorage.removeItem(sessionKey); } catch { /* queue reports storage failures when needed */ }
+      safeStorageRemove(sessionKey);
       replacedSessionId = existingSessionId;
     }
   }
   const session = await createLearningSession({ learnerId, publicationId, assignmentId });
-  try { localStorage.setItem(sessionKey, session.sessionId); } catch { /* online session remains usable */ }
+  safeStorageSet(sessionKey, session.sessionId);
   return { session, replacedSessionId };
 }
 
@@ -81,7 +80,6 @@ async function flushPending(scope: OfflineAttemptScope, replacedSessionId = ""):
   try {
     await syncExerciseAttempts(scope.sessionId, pending.map((item) => item.attempt));
   } catch {
-    // Keep the queue intact; online/visibility events will retry it later.
     return [];
   }
   const attemptIds = pending.map((item) => item.attempt.attemptId);
@@ -111,8 +109,6 @@ export function usePublishedLearningSession(
   const [mastery, setMastery] = useState<MasteryState[]>([]);
   const [attempts, setAttempts] = useState<ExerciseAttemptRecord[]>([]);
   const [pendingAttemptIds, setPendingAttemptIds] = useState<string[]>([]);
-  // 只有首次读取会话（或明确进入离线回退）后才可以用 attempts 决定起始题目。
-  // 否则空数组会短暂把已完成试卷误判为未开始。
   const [sessionReady, setSessionReady] = useState(false);
   const replacedSessionIdRef = useRef("");
   const flushInFlightRef = useRef<Promise<string[]> | null>(null);
@@ -127,7 +123,6 @@ export function usePublishedLearningSession(
   useEffect(() => {
     if (!publicationId) return;
     let cancelled = false;
-    // 新打开的试卷绝不能短暂复用上一份试卷的 sessionId。
     setSessionId("");
     setAttempts([]);
     setMastery([]);
@@ -145,11 +140,7 @@ export function usePublishedLearningSession(
       if (cancelled) return;
       setSessionId(session.sessionId);
       replacedSessionIdRef.current = replacedSessionId;
-      const scope: OfflineAttemptScope = {
-        learnerId,
-        publicationId,
-        sessionId: session.sessionId,
-      };
+      const scope: OfflineAttemptScope = { learnerId, publicationId, sessionId: session.sessionId };
       const savedAttempts = session.attempts ?? [];
       const savedAttemptIds = new Set(savedAttempts.map((attempt) => attempt.attemptId));
       const queuedAttempts = readPendingAttempts(scope, { replacedSessionId })
@@ -162,13 +153,11 @@ export function usePublishedLearningSession(
         setPendingAttemptIds((current) => current.filter((id) => !deliveredIds.includes(id)));
         setSyncMessage(deliveredIds.length ? "离线学习记录已补传" : "学习记录已同步");
       }
-      // 补传可能包含上一次离线作答；重新读取一次会话，确保题目状态与服务端一致。
       if (deliveredIds.length) {
         void loadLearningSession(session.sessionId).then((latest) => {
           if (!cancelled) setAttempts(latest.attempts ?? []);
         }).catch(() => undefined);
       }
-      // 掌握度是作答日志的派生投影；先补传离线记录再加载，避免页面分数落后于答案历史。
       void loadLearningMastery(learnerId).then((items) => {
         if (!cancelled) setMastery(items);
       }).catch(() => undefined);
@@ -192,8 +181,6 @@ export function usePublishedLearningSession(
       const request = (async () => {
         let activeSessionId = sessionId;
         if (!activeSessionId) {
-          // If the first session request failed while offline, retry it when
-          // the browser becomes usable again instead of waiting for a reload.
           const recovered = await openOrRecoverSession(publicationId, assignmentId, learnerId, preferredSessionId);
           if (cancelled) return [];
           activeSessionId = recovered.session.sessionId;
@@ -202,20 +189,12 @@ export function usePublishedLearningSession(
           setAttempts(recovered.session.attempts ?? []);
         }
         flushedSessionId = activeSessionId;
-        const scope: OfflineAttemptScope = {
-          learnerId,
-          publicationId,
-          sessionId: activeSessionId,
-        };
-        return flushPending(scope, replacedSessionIdRef.current);
+        return flushPending({ learnerId, publicationId, sessionId: activeSessionId }, replacedSessionIdRef.current);
       })()
         .then((delivered) => {
           if (!cancelled && delivered.length) {
             setPendingAttemptIds((current) => current.filter((id) => !delivered.includes(id)));
             setSyncMessage("离线学习记录已补传");
-            // The local snapshot already contains the answer, but the server
-            // response is the source of truth for mastery and normalized
-            // attempt records after a background retry.
             void loadLearningSession(flushedSessionId).then((latest) => {
               if (!cancelled) setAttempts(latest.attempts ?? []);
             }).catch(() => undefined);
@@ -234,15 +213,12 @@ export function usePublishedLearningSession(
         .finally(() => { flushInFlightRef.current = null; });
       flushInFlightRef.current = request;
     };
-    const handleOnline = () => flush();
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible") flush();
-    };
-    window.addEventListener("online", handleOnline);
+    const handleVisibility = () => { if (document.visibilityState === "visible") flush(); };
+    window.addEventListener("online", flush);
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       cancelled = true;
-      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("online", flush);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [assignmentId, learnerId, loadedScopeKey, preferredSessionId, publicationId, scopeKey, sessionId, sessionReady]);
@@ -251,60 +227,36 @@ export function usePublishedLearningSession(
     const requestScopeKey = scopeKey;
     const isCurrentScope = () => scopeKeyRef.current === requestScopeKey;
     if (!isCurrentScope()) throw new Error("学习身份已切换，请重新打开练习");
-    // 先更新本地快照，再等待网络。这样切题或刷新前，学生刚提交的答案不会因为
-    // 请求延迟而从控件中消失；attemptId 保证随后服务端补传仍然幂等。
-    setAttempts((current) => [
-      ...current.filter((item) => item.attemptId !== attempt.attemptId),
-      attempt,
-    ]);
-    setPendingAttemptIds((current) => current.includes(attempt.attemptId)
-      ? current
-      : [...current, attempt.attemptId]);
-    if (!sessionId) {
+
+    const enqueueOrRollback = (activeSessionId: string, queuedMessage: string): AttemptQueueResult => {
       try {
-        enqueuePendingAttempt({ learnerId, publicationId: publicationId ?? "", sessionId: "" }, attempt);
+        enqueuePendingAttempt({ learnerId, publicationId: publicationId ?? "", sessionId: activeSessionId }, attempt);
       } catch (requestError) {
         if (isCurrentScope()) {
           setAttempts((current) => current.filter((item) => item.attemptId !== attempt.attemptId));
           setPendingAttemptIds((current) => current.filter((id) => id !== attempt.attemptId));
-        }
-        if (requestError instanceof OfflineAttemptQueueStorageError) {
-          if (isCurrentScope()) setSyncMessage(requestError.message);
-          throw requestError;
+          if (requestError instanceof OfflineAttemptQueueStorageError) setSyncMessage(requestError.message);
         }
         throw requestError;
       }
-      setSyncMessage("学习会话尚未连接，答案已暂存");
+      if (isCurrentScope()) setSyncMessage(queuedMessage);
       return { status: "queued" };
+    };
+
+    setAttempts((current) => [...current.filter((item) => item.attemptId !== attempt.attemptId), attempt]);
+    setPendingAttemptIds((current) => current.includes(attempt.attemptId) ? current : [...current, attempt.attemptId]);
+    if (!sessionId) {
+      return enqueueOrRollback("", "学习会话尚未连接，答案已暂存");
     }
     try {
       const result = await recordExerciseAttempt(sessionId, attempt);
-      // A request may finish after the student changes identity or opens a
-      // different session. The server write stays tied to its original session,
-      // but its projection must never enter the newly active learner's view.
       if (!isCurrentScope()) return { status: "saved", autoMistake: result.autoMistake };
       setPendingAttemptIds((current) => current.filter((id) => id !== attempt.attemptId));
       mergeMastery(result.mastery);
       setSyncMessage("学习记录已同步");
       return { status: "saved", autoMistake: result.autoMistake };
     } catch {
-      try {
-        enqueuePendingAttempt({ learnerId, publicationId: publicationId ?? "", sessionId }, attempt);
-      } catch (requestError) {
-        if (isCurrentScope()) {
-          setAttempts((current) => current.filter((item) => item.attemptId !== attempt.attemptId));
-          setPendingAttemptIds((current) => current.filter((id) => id !== attempt.attemptId));
-        }
-        if (requestError instanceof OfflineAttemptQueueStorageError) {
-          if (isCurrentScope()) {
-            setSyncMessage(requestError.message);
-          }
-          throw requestError;
-        }
-        throw requestError;
-      }
-      if (isCurrentScope()) setSyncMessage("网络暂时不可用，记录已排队，稍后自动补传");
-      return { status: "queued" };
+      return enqueueOrRollback(sessionId, "网络暂时不可用，记录已排队，稍后自动补传");
     }
   }, [learnerId, mergeMastery, publicationId, scopeKey, sessionId]);
 

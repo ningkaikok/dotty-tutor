@@ -1269,10 +1269,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Learning Funnel
-         * @description 学习效果漏斗快照（只读聚合）；engine 未注入时明确返回不可用。
-         */
+        /** Get Learning Funnel */
         get: operations["get_learning_funnel_api_funnel_get"];
         put?: never;
         post?: never;
@@ -1377,10 +1374,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Roster
-         * @description 列出班级花名册，供学生端选择当前身份。
-         */
+        /** List Roster */
         get: operations["list_roster_api_learners_get"];
         put?: never;
         post?: never;
@@ -1507,10 +1501,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Sync Learning Attempts
-         * @description 接收有上限的离线作答批次，并依靠 attemptId 安全幂等重试。
-         */
+        /** Sync Learning Attempts */
         post: operations["sync_learning_attempts_api_learning_sessions__session_id__sync_post"];
         delete?: never;
         options?: never;
@@ -1774,10 +1765,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Model Call Metrics
-         * @description 模型调用边界指标聚合（只读；按 runtime/task/provider/model 分组）。
-         */
+        /** Get Model Call Metrics */
         get: operations["get_model_call_metrics_api_metrics_model_calls_get"];
         put?: never;
         post?: never;
@@ -1899,7 +1887,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create Thread */
+        /**
+         * Create Thread
+         * @description Create or restore the single tutoring thread for one confirmed mistake.
+         */
         post: operations["create_thread_api_mistakes__mistake_id__thread_post"];
         delete?: never;
         options?: never;
@@ -1951,7 +1942,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Queue Mistake Import */
+        /**
+         * Queue Mistake Import
+         * @description Persist the capture and enqueue OCR/model work on the shared Worker.
+         */
         post: operations["queue_mistake_import_api_mistakes_import_jobs_post"];
         delete?: never;
         options?: never;
@@ -2120,13 +2114,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Latest Publication For Source
-         * @description 页面刷新后恢复该教材最新的内容生产状态。
-         *
-         *     学生读取接口只返回脱敏课程；工作台需要质量诊断，因此使用独立的来源范围接口，
-         *     而不是放宽 ``/learn`` 数据边界。
-         */
+        /** Get Latest Publication For Source */
         get: operations["get_latest_publication_for_source_api_publications_source__source_upload_id__get"];
         put?: never;
         post?: never;
@@ -2418,13 +2406,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Learning Cost Report
-         * @description Return learning outcomes alongside global model proxy metrics.
-         *
-         *     Learning is a cumulative learner snapshot; model calls are a global
-         *     rolling window and are intentionally not attributed to that learner.
-         */
+        /** Get Learning Cost Report */
         get: operations["get_learning_cost_report_api_reports_learning_cost_get"];
         put?: never;
         post?: never;
@@ -2619,10 +2601,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Start Tutor Model Evaluation
-         * @description Compare the current and candidate tutor models on the fixed draft set.
-         */
+        /** Start Tutor Model Evaluation */
         post: operations["start_tutor_model_evaluation_api_tutor_model_evaluations_post"];
         delete?: never;
         options?: never;
@@ -2637,10 +2616,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Tutor Model Evaluation
-         * @description Poll one process-local paired draft evaluation.
-         */
+        /** Get Tutor Model Evaluation */
         get: operations["get_tutor_model_evaluation_api_tutor_model_evaluations__run_id__get"];
         put?: never;
         post?: never;
@@ -2657,10 +2633,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Tutor Models
-         * @description Return the independent model catalog used by student tutoring.
-         */
+        /** Get Tutor Models */
         get: operations["get_tutor_models_api_tutor_models_get"];
         put?: never;
         post?: never;
@@ -2679,10 +2652,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Select Tutor Model
-         * @description Switch future tutoring turns without changing generation/review models.
-         */
+        /** Select Tutor Model */
         post: operations["select_tutor_model_api_tutor_models_select_post"];
         delete?: never;
         options?: never;
@@ -2983,11 +2953,6 @@ export interface paths {
         /**
          * Get Full Paper Summary
          * @description Return the durable per-batch summary persisted by the running Worker.
-         *
-         *     A queued job has not necessarily persisted ``result.fullPaper`` yet. Returning an
-         *     initial report for that state keeps polling idempotent and avoids treating normal
-         *     Worker startup latency as a missing resource. A 404 remains useful when the upload
-         *     has never had a whole-paper job queued.
          */
         get: operations["get_full_paper_summary_api_uploads__upload_id__full_paper_summary_get"];
         put?: never;
