@@ -44,45 +44,40 @@ def build_runtime_router(
     tts_boundary = TtsRuntime()
 
     def require_ready_schema() -> None:
-        """Reject database-backed metrics queries before schema drift becomes a 500."""
         try:
             schema = store.schema_status()
         except Exception as error:
             log_event("service.schema_check.failed", level=40, dependency="database")
-            raise AppError(
-                "数据库不可用",
-                status_code=503,
-                error_code="DATABASE_UNAVAILABLE",
-                retryable=True,
-            ) from error
+            raise AppError("数据库不可用", status_code=503, error_code="DATABASE_UNAVAILABLE", retryable=True) from error
         if schema["ready"]:
             return
         log_event(
-            "service.schema_check.failed",
-            level=40,
-            dependency="database-schema",
-            schema_version=schema.get("version"),
-            missing_tables=len(schema.get("missingTables", [])),
+            "service.schema_check.failed", level=40, dependency="database-schema",
+            schema_version=schema.get("version"), missing_tables=len(schema.get("missingTables", [])),
             missing_columns=len(schema.get("missingColumns", {})),
         )
-        raise AppError(
-            "数据库 schema 未就绪，请先执行迁移命令",
-            status_code=503,
-            error_code="SCHEMA_OUT_OF_DATE",
-            retryable=False,
-            details={
-                "version": schema.get("version"),
-                "head": schema.get("head"),
-                "versionState": schema.get("versionState"),
-                "missingTables": schema.get("missingTables", []),
-                "missingColumns": schema.get("missingColumns", {}),
-                "missingIndexes": schema.get("missingIndexes", []),
-                "missingForeignKeys": schema.get("missingForeignKeys", []),
-                "orphanCounts": schema.get("orphanCounts", {}),
-                "autoFixable": schema.get("autoFixable", {}),
-                "manualActionRequired": schema.get("manualActionRequired", {}),
-            },
+        detail_keys = (
+            "version", "head", "versionState", "missingTables", "missingColumns",
+            "missingIndexes", "missingForeignKeys", "orphanCounts", "autoFixable", "manualActionRequired",
         )
+        defaults: dict[str, Any] = {
+            "missingTables": [], "missingColumns": {}, "missingIndexes": [],
+            "missingForeignKeys": [], "orphanCounts": {}, "autoFixable": {}, "manualActionRequired": {},
+        }
+        raise AppError(
+            "数据库 schema 未就绪，请先执行迁移命令", status_code=503,
+            error_code="SCHEMA_OUT_OF_DATE", retryable=False,
+            details={k: schema.get(k, defaults.get(k)) for k in detail_keys},
+        )
+
+    def select_with_audit(prefix: str, fn: Callable[[], dict[str, Any]], **fields: Any) -> dict[str, Any]:
+        try:
+            result = fn()
+            log_event(f"{prefix}.changed", **fields)
+            return result
+        except ValueError as error:
+            log_event(f"{prefix}.failed", level=30, error=str(error)[:200], **fields)
+            raise HTTPException(status_code=400, detail=str(error)) from error
 
     @router.get("/api/health")
     def health() -> dict[str, str]:
@@ -93,18 +88,12 @@ def build_runtime_router(
     @router.get("/api/tts/status")
     def tts_status() -> dict[str, Any]:
         if tts_provider in {"auto", "azure"} and azure_speech_key and azure_speech_region:
-            return {
-                "provider": "azure-speech-neural",
-                "available": True,
-                "voice": azure_speech_voice,
-                "detail": "Azure Speech Neural 已配置",
-            }
+            return {"provider": "azure-speech-neural", "available": True, "voice": azure_speech_voice, "detail": "Azure Speech Neural 已配置"}
         if tts_provider == "azure":
             return {"provider": "browser", "available": False, "detail": "缺少 AZURE_SPEECH_KEY 或 AZURE_SPEECH_REGION"}
         try:
             with urllib.request.urlopen(f"{qwen_tts_url}/health", timeout=1) as response:
-                data = response.read().decode("utf-8")
-            return {"provider": "qwen3-tts", "available": True, "detail": data}
+                return {"provider": "qwen3-tts", "available": True, "detail": response.read().decode("utf-8")}
         except (OSError, urllib.error.URLError):
             log_event("tts.health.failed", level=30, provider="qwen3-tts")
             return {"provider": "browser", "available": False, "detail": "Qwen3-TTS 服务未启动，前端将回退到浏览器语音"}
@@ -113,21 +102,11 @@ def build_runtime_router(
     def synthesize_tts(request: TtsRequest) -> Response:
         try:
             result = tts_boundary.synthesize(
-                request.text,
-                language=request.language,
-                speaker=request.speaker,
-                instruct=request.instruct,
+                request.text, language=request.language, speaker=request.speaker, instruct=request.instruct,
             )
         except TtsRuntimeError as error:
-            log_event(
-                "tts.request.failed",
-                level=40,
-                provider=tts_provider,
-                text_length=len(request.text),
-                error_type=type(error).__name__,
-                error=str(error),
-                exc_info=True,
-            )
+            log_event("tts.request.failed", level=40, provider=tts_provider, text_length=len(request.text),
+                      error_type=type(error).__name__, error=str(error), exc_info=True)
             raise HTTPException(status_code=503, detail=str(error)) from error
         log_event("tts.request.completed", provider=result.provider, text_length=len(request.text), audio_bytes=len(result.audio))
         return Response(content=result.audio, media_type=result.media_type)
@@ -138,17 +117,11 @@ def build_runtime_router(
 
     @router.post("/api/models/select")
     def select_model(request: ModelSelectionRequest) -> dict[str, Any]:
-        try:
-            result = runtime.select(request.provider, request.model)
-            log_event("model.selection.changed", provider=request.provider, model=request.model)
-            return result
-        except ValueError as error:
-            log_event("model.selection.failed", level=30, provider=request.provider, model=request.model, error=str(error)[:200])
-            raise HTTPException(status_code=400, detail=str(error)) from error
+        return select_with_audit("model.selection", lambda: runtime.select(request.provider, request.model),
+                                 provider=request.provider, model=request.model)
 
     @router.get("/api/metrics/model-calls")
     def get_model_call_metrics(days: int = 7) -> dict[str, Any]:
-        """模型调用边界指标聚合（只读；按 runtime/task/provider/model 分组）。"""
         if metrics_store is None:
             raise HTTPException(status_code=503, detail="指标存储未注入")
         require_ready_schema()
@@ -156,28 +129,14 @@ def build_runtime_router(
         return {"days": window, "items": metrics_store.aggregate(days=window)}
 
     @router.get("/api/reports/learning-cost")
-    def get_learning_cost_report(
-        learnerId: str = DEMO_LEARNER_ID,
-        days: int = 7,
-    ) -> dict[str, Any]:
-        """Return learning outcomes alongside global model proxy metrics.
-
-        Learning is a cumulative learner snapshot; model calls are a global
-        rolling window and are intentionally not attributed to that learner.
-        """
+    def get_learning_cost_report(learnerId: str = DEMO_LEARNER_ID, days: int = 7) -> dict[str, Any]:
         if metrics_store is None:
             raise HTTPException(status_code=503, detail="指标存储未注入")
         require_ready_schema()
         window = max(1, min(days, 90))
         return {
-            "learnerId": learnerId,
-            "days": window,
-            "generatedAt": time.time(),
-            "scope": {
-                "learning": "learner_cumulative",
-                "modelCalls": "global_rolling_window",
-                "costUnit": "proxy_only",
-            },
+            "learnerId": learnerId, "days": window, "generatedAt": time.time(),
+            "scope": {"learning": "learner_cumulative", "modelCalls": "global_rolling_window", "costUnit": "proxy_only"},
             "learning": build_funnel_snapshot(store.engine, learnerId),
             "modelCost": metrics_store.aggregate_report(days=window),
             "limitations": [
@@ -189,20 +148,17 @@ def build_runtime_router(
 
     @router.get("/api/tutor-models")
     def get_tutor_models() -> dict[str, Any]:
-        """Return the independent model catalog used by student tutoring."""
         return tutor_runtime.catalog()
 
     @router.post("/api/tutor-model-evaluations", status_code=202)
-    def start_tutor_model_evaluation(
-        request: TutorModelEvaluationRequest,
-    ) -> dict[str, Any]:
-        """Compare the current and candidate tutor models on the fixed draft set."""
+    def start_tutor_model_evaluation(request: TutorModelEvaluationRequest) -> dict[str, Any]:
         if tutor_model_evaluation is None:
             raise HTTPException(status_code=503, detail="模型对照服务暂不可用")
         try:
-            baseline = ModelSelection(request.baseline.provider, request.baseline.model)
-            candidate = ModelSelection(request.candidate.provider, request.candidate.model)
-            return tutor_model_evaluation.start(baseline=baseline, candidate=candidate)
+            return tutor_model_evaluation.start(
+                baseline=ModelSelection(request.baseline.provider, request.baseline.model),
+                candidate=ModelSelection(request.candidate.provider, request.candidate.model),
+            )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         except RuntimeError as error:
@@ -210,7 +166,6 @@ def build_runtime_router(
 
     @router.get("/api/tutor-model-evaluations/{run_id}")
     def get_tutor_model_evaluation(run_id: str) -> dict[str, Any]:
-        """Poll one process-local paired draft evaluation."""
         if tutor_model_evaluation is None:
             raise HTTPException(status_code=503, detail="模型对照服务暂不可用")
         result = tutor_model_evaluation.get(run_id)
@@ -220,20 +175,8 @@ def build_runtime_router(
 
     @router.post("/api/tutor-models/select")
     def select_tutor_model(request: ModelSelectionRequest) -> dict[str, Any]:
-        """Switch future tutoring turns without changing generation/review models."""
-        try:
-            result = tutor_runtime.select(request.provider, request.model)
-            log_event("tutor.model.selection.changed", provider=request.provider, model=request.model)
-            return result
-        except ValueError as error:
-            log_event(
-                "tutor.model.selection.failed",
-                level=30,
-                provider=request.provider,
-                model=request.model,
-                error=str(error)[:200],
-            )
-            raise HTTPException(status_code=400, detail=str(error)) from error
+        return select_with_audit("tutor.model.selection", lambda: tutor_runtime.select(request.provider, request.model),
+                                 provider=request.provider, model=request.model)
 
     @router.get("/api/review-models")
     def get_review_models() -> dict[str, Any]:
@@ -241,23 +184,8 @@ def build_runtime_router(
 
     @router.post("/api/review-models/select")
     def select_review_model(request: ModelSelectionRequest) -> dict[str, Any]:
-        try:
-            result = runtime_reviewer.select_text(request.provider, request.model)
-            log_event(
-                "review.model.selection.changed",
-                provider=request.provider,
-                model=request.model,
-            )
-            return result
-        except ValueError as error:
-            log_event(
-                "review.model.selection.failed",
-                level=30,
-                provider=request.provider,
-                model=request.model,
-                error=str(error)[:200],
-            )
-            raise HTTPException(status_code=400, detail=str(error)) from error
+        return select_with_audit("review.model.selection", lambda: runtime_reviewer.select_text(request.provider, request.model),
+                                 provider=request.provider, model=request.model)
 
     @router.get("/api/ocr")
     def get_ocr_providers() -> dict[str, Any]:
@@ -265,13 +193,7 @@ def build_runtime_router(
 
     @router.post("/api/ocr/select")
     def select_ocr_provider(request: OcrSelectionRequest) -> dict[str, Any]:
-        try:
-            result = ocr_runtime.select(request.provider)
-            log_event("ocr.selection.changed", provider=request.provider)
-            return result
-        except ValueError as error:
-            log_event("ocr.selection.failed", level=30, provider=request.provider, error=str(error)[:200])
-            raise HTTPException(status_code=400, detail=str(error)) from error
+        return select_with_audit("ocr.selection", lambda: ocr_runtime.select(request.provider), provider=request.provider)
 
     @router.get("/api/question")
     def get_question() -> dict[str, Any]:
