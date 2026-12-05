@@ -266,6 +266,7 @@ export function MistakeTutor({ item, autoContinue = false, onMastered }: Mistake
               disabled={state.sending || inputState.sending}
               onChange={state.setStudentInput}
               onPhoto={(file) => void attachPhoto(file)}
+              onSubmitShortcut={() => void submitTurn("answer")}
               canvasState={canvasState}
               onCanvasChange={setCanvasState}
             />}

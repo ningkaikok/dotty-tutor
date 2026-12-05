@@ -97,8 +97,8 @@ export function StudentQuestionWorkspace({
           <h1>{question.knowledgePoint}</h1>
         </div>
         <nav className="student-question-nav" aria-label="题目切换">
-          <button disabled={questionIndex === 0 || loading} onClick={onPrevious}>上一题</button>
-          <button disabled={questionIndex === questionCount - 1 || loading} onClick={onNext}>下一题</button>
+          <button type="button" disabled={questionIndex === 0 || loading} onClick={onPrevious}>上一题</button>
+          <button type="button" disabled={questionIndex === questionCount - 1 || loading} onClick={onNext}>下一题</button>
         </nav>
       </header>
 
@@ -140,10 +140,11 @@ export function StudentQuestionWorkspace({
           />
         )}
         <div className="student-answer-actions">
-          <button className="student-help-button" disabled={loading || autoAdvancing} onClick={onHelp}>
+          <button type="button" className="student-help-button" disabled={loading || autoAdvancing} onClick={onHelp}>
             {loading ? "正在分析…" : "我需要提示"}
           </button>
           <button
+            type="button"
             className="student-submit-button"
             disabled={loading || autoAdvancing || (!studentInput.trim() && !hasStructuredAnswer)}
             onClick={onSubmit}
@@ -182,16 +183,16 @@ export function StudentQuestionWorkspace({
           {autoAdvancePaused ? (
             <>
               <span role="status">自动继续已暂停，这道题的反馈会保留。</span>
-              <button className="student-submit-button" onClick={onAdvanceNow}>
+              <button type="button" className="student-submit-button" onClick={onAdvanceNow}>
                 {finishingPaper ? "继续下一项 →" : "继续下一题 →"}
               </button>
             </>
           ) : (
             <>
-              <button className="student-submit-button" onClick={onAdvanceNow}>
+              <button type="button" className="student-submit-button" onClick={onAdvanceNow}>
                 {finishingPaper ? "继续下一项 →" : "继续下一题 →"}
               </button>
-              <button type="button" onClick={onPauseAutoAdvance}>暂停自动继续</button>
+              <button type="button" className="student-pause-button" onClick={onPauseAutoAdvance}>暂停自动继续</button>
             </>
           )}
         </div>
@@ -210,7 +211,7 @@ export function StudentQuestionWorkspace({
       {mistakeNotice && (
         <aside className="student-mistake-notice" aria-live="polite">
           <span>{mistakeNotice}</span>
-          <button onClick={onOpenMistakes}>去错题本订正</button>
+          <button type="button" onClick={onOpenMistakes}>去错题本订正</button>
         </aside>
       )}
     </section>

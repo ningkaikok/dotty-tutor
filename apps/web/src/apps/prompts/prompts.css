@@ -22,10 +22,10 @@
 .prompt-shell input { min-height: 48px; }
 .prompt-shell textarea { resize: vertical; line-height: 1.7; }
 .prompt-shell input::placeholder { color: var(--c-ink-muted); }
-.prompt-shell button { min-height: 44px; padding: 10px 16px; border: 1px solid var(--c-line-strong); border-radius: 999px; background: var(--c-brand-soft); color: var(--c-ink); font-size: 13px; font-weight: 600; }
-.prompt-shell button:hover:not(:disabled) { border-color: var(--c-ink-muted); background: var(--c-brand-soft); }
+.prompt-shell button { min-height: 44px; padding: 10px 16px; border: 1px solid var(--c-line-strong); border-radius: 999px; background: var(--c-surface); color: var(--c-ink); font-size: 13px; font-weight: 600; transition: background-color .16s var(--ease-apple), border-color .16s var(--ease-apple); }
+.prompt-shell button:hover:not(:disabled) { border-color: rgb(26 25 24 / 24%); background: var(--c-surface-tint); }
 .prompt-shell button.prompt-primary { background: var(--c-ink); border-color: var(--c-ink); color: var(--c-surface); }
-.prompt-shell button.prompt-primary:hover:not(:disabled) { background: var(--c-ink); }
+.prompt-shell button.prompt-primary:hover:not(:disabled) { background: #302e2c; border-color: #302e2c; }
 .prompt-shell button:disabled { cursor: not-allowed; opacity: .55; }
 .prompt-login > button { width: 100%; margin-top: 10px; }
 .prompt-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

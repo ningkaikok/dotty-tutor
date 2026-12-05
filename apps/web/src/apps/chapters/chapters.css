@@ -4,7 +4,7 @@
 .chapter-page-heading p { overflow-wrap: anywhere; }
 .chapter-page-heading p, .chapter-help, .chapter-panel > p { color: var(--c-ink-muted); line-height: 1.6; }
 .chapter-creator-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, .8fr); gap: 18px; }
-.chapter-panel, .chapter-source-review, .chapter-lesson-review { min-width: 0; padding: clamp(18px,2.5vw,28px); border: 1px solid var(--c-line-strong); border-radius: var(--radius-lg); background: var(--c-surface); box-shadow: 0 10px 28px rgb(28 20 66 / 5%); }
+.chapter-panel, .chapter-source-review, .chapter-lesson-review { min-width: 0; padding: clamp(18px,2.5vw,28px); border: 1px solid var(--c-line-strong); border-radius: var(--radius-lg); background: var(--c-surface); box-shadow: 0 10px 28px rgb(26 25 24 / 5%); }
 .chapter-panel h2, .chapter-source-review h2, .chapter-lesson-review h2 { margin: 0 0 14px; font-size: 19px; }
 .chapter-gates ul, .chapter-blockers ul { padding-left: 20px; color: var(--c-ink-muted); line-height: 1.9; }
 .chapter-source-form { display: grid; gap: 13px; }
@@ -166,7 +166,7 @@
 .import-tools > summary { display: inline-flex; min-height: var(--touch-min); align-items: center; padding: 8px 16px; border: 1px solid var(--c-line-strong); border-radius: var(--radius-pill); background: var(--c-surface); color: var(--c-brand); cursor: pointer; font-size: 13px; font-weight: 800; list-style: none; }
 .import-tools > summary::-webkit-details-marker { display: none; }
 .import-tools > summary:hover { border-color: var(--c-brand); background: var(--c-brand-soft); }
-.import-tools nav { position: absolute; top: calc(100% + 8px); right: 0; z-index: 5; display: grid; min-width: 220px; gap: 4px; padding: 10px; border: 1px solid var(--c-line-strong); border-radius: var(--radius-md); background: var(--c-surface); box-shadow: 0 10px 28px rgb(28 20 66 / 10%); }
+.import-tools nav { position: absolute; top: calc(100% + 8px); right: 0; z-index: 5; display: grid; min-width: 220px; gap: 4px; padding: 10px; border: 1px solid var(--c-line-strong); border-radius: var(--radius-md); background: var(--c-surface); box-shadow: 0 10px 28px rgb(26 25 24 / 10%); }
 .import-tools nav a { display: flex; min-height: var(--touch-min); align-items: center; padding: 8px 10px; border-radius: var(--radius-sm); color: var(--c-ink); text-decoration: none; }
 .import-tools nav a:hover { background: var(--c-brand-soft); }
 .import-page-heading { margin: 20px 0 26px; }

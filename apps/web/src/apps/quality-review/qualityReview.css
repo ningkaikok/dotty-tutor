@@ -2,7 +2,7 @@
 .quality-review-heading { margin: 24px 0 20px; }
 .quality-review-heading h1 { margin: 6px 0; font-size: clamp(27px, 4vw, 38px); }
 .quality-review-heading p, .quality-review-import p, .quality-review-decision > p { color: var(--c-ink-muted); line-height: 1.6; }
-.quality-review-import, .quality-review-sidebar .panel, .quality-review-detail .panel { padding: 18px; border: 1px solid var(--c-line-strong); border-radius: 15px; background: var(--c-surface); box-shadow: 0 10px 28px rgb(28 20 66 / 4.5%); }
+.quality-review-import, .quality-review-sidebar .panel, .quality-review-detail .panel { padding: 18px; border: 1px solid var(--c-line-strong); border-radius: 15px; background: var(--c-surface); box-shadow: 0 10px 28px rgb(26 25 24 / 4.5%); }
 .quality-review-import { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(240px, .8fr) auto; align-items: end; gap: 16px; margin-bottom: 18px; }
 .quality-review-import h2, .quality-review-sidebar h2, .quality-review-comparison h2, .quality-review-decision h2 { margin: 0 0 8px; font-size: 17px; }
 .quality-review-import p { margin: 0; font-size: 13px; }

@@ -3,9 +3,9 @@
 .teacher-header strong, .teacher-header span:not(.demo-badge) { display: block; }
 .teacher-header strong { font-size: 18px; }
 .teacher-header span:not(.demo-badge) { color: var(--c-ink-muted); font-size: 13px; }
-.teacher-hero { max-width: 780px; margin: clamp(42px, 7vh, 78px) 0 28px; }
-.teacher-hero h1 { margin: 10px 0 14px; font-size: clamp(42px, 6vw, 68px); line-height: 1.04; }
-.teacher-hero p { color: var(--c-ink-muted); font-size: 17px; line-height: 1.7; }
+.teacher-hero { max-width: 720px; margin: clamp(24px, 5vh, 48px) 0 24px; }
+.teacher-hero h1 { margin: 8px 0 12px; font-family: var(--font-serif); font-size: clamp(32px, 4.8vw, 48px); font-weight: 700; letter-spacing: -0.025em; line-height: 1.1; }
+.teacher-hero p { color: var(--c-ink-soft); font-size: 16px; line-height: 1.7; }
 .teacher-notice { margin-bottom: 16px; }
 .teacher-layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 18px; align-items: start; }
 .teacher-sidebar, .teacher-card { border-radius: var(--radius-lg); padding: 20px; }
@@ -14,8 +14,9 @@
 .teacher-section-heading h2 { margin: 5px 0 0; font-size: 21px; }
 .teacher-section-heading > span { padding: 6px 9px; border-radius: 999px; color: var(--c-brand); background: var(--c-brand-soft); font-size: 11px; white-space: nowrap; }
 .teacher-class-list { display: grid; gap: 7px; }
-.teacher-class-list button { padding: 12px; border: 1px solid var(--c-line-strong); border-radius: var(--radius-md); color: var(--c-ink); background: var(--c-surface-tint); text-align: left; }
-.teacher-class-list button.selected { border-color: var(--c-brand); background: var(--c-brand-soft); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-brand) 12%, transparent); }
+.teacher-class-list button { padding: 12px 14px; border: 1px solid var(--c-line); border-radius: var(--radius-md); color: var(--c-ink); background: var(--c-surface-tint); text-align: left; transition: background-color .16s var(--ease-apple), border-color .16s var(--ease-apple); }
+.teacher-class-list button:hover:not(.selected) { border-color: var(--c-line-strong); background: var(--c-surface); }
+.teacher-class-list button.selected { border-color: var(--c-brand); background: var(--c-brand-soft); box-shadow: 0 0 0 1px var(--c-brand); }
 .teacher-class-list strong, .teacher-class-list small { display: block; }
 .teacher-class-list small { margin-top: 4px; color: var(--c-ink-muted); font-size: 11px; }
 .teacher-main { display: grid; gap: 18px; min-width: 0; }
