@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import time
 import uuid
 from pathlib import Path
@@ -522,6 +523,174 @@ def write_staged_prompt_artifact(asset_dir: Path, question_sources: list[tuple[s
     return path
 
 
+SINGLE_PASS_LESSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "questionType": {"type": "string"},
+        "chapter": {"type": "string"},
+        "knowledgePoint": {"type": "string"},
+        "questionNumber": {"type": "string"},
+        "stem": {"type": "string"},
+        "givens": {"type": "array", "items": {"type": "string"}},
+        "options": {"type": "array", "items": {"type": "string"}},
+        "correctAnswer": {"type": "string"},
+        "correctAnswers": {"type": "array", "items": {"type": "string"}},
+        "sourceAnswer": {"type": "string"},
+        "verificationStatus": {"type": "string"},
+        "conflicts": {"type": "array", "items": {"type": "string"}},
+        "confidence": {"type": "number"},
+        "lessonSteps": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "text": {"type": "string"},
+                    "speechText": {"type": "string"},
+                },
+                "required": ["title", "text", "speechText"],
+                "additionalProperties": False,
+            },
+        },
+        "guideCards": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "stuckAt": {"type": "string"},
+                    "knowledge": {"type": "array", "items": {"type": "string"}},
+                    "hint": {"type": "string"},
+                    "question": {"type": "string"},
+                },
+                "required": ["stuckAt", "knowledge", "hint", "question"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": [
+        "questionType", "chapter", "knowledgePoint", "questionNumber", "stem",
+        "givens", "options", "correctAnswer", "correctAnswers", "sourceAnswer",
+        "verificationStatus", "conflicts", "confidence", "lessonSteps", "guideCards",
+    ],
+    "additionalProperties": False,
+}
+
+
+def _single_pass_enabled(explicit: bool | None) -> bool:
+    if explicit is not None:
+        return explicit
+    return os.getenv("DOTTY_SINGLE_PASS_GENERATION", "0").strip() == "1"
+
+
+def generate_lesson_single_pass(
+    source: str,
+    *,
+    repair_errors: list[str] | None = None,
+    asset_dir: Path | None = None,
+    question_ir: dict[str, Any] | None = None,
+    image_paths: list[Path] | None = None,
+) -> tuple[dict, list[dict[str, Any]], dict[str, Any]]:
+    """单次多模态合并生成：1 次结构化调用完成抽题、求解、自检与教案，再走 SymPy 确定性验算。"""
+    selected_number, selected_source, selected_images = select_complete_question_source(source)
+    effective_ir = copy.deepcopy(question_ir) if question_ir is not None else first_question_ir(
+        selected_source or source, asset_dir=asset_dir,
+    )
+    effective_ir["number"] = selected_number or effective_ir.get("number", "")
+    effective_ir["visualAssetIds"] = [Path(image).name for image in selected_images]
+    protected_source, placeholder_context = protect_image_references(
+        effective_ir.get("sourceText") or selected_source or source,
+    )
+    repair = (
+        "\n上一轮确定性校验发现的问题（必须逐项修复）：\n" + "\n".join(f"- {str(err)[:180]}" for err in repair_errors[:8])
+        if repair_errors
+        else ""
+    )
+    prompt = (
+        "请结合来源文本与附带的题目原图（如有），在一次结构化响应中完成原题提取、独立求解、来源核对与四步讲解。\n"
+        "要求：\n"
+        "1. 保留原文中的图片占位符（如 ⟦IMG_1⟧）与数量顺序，不得改写或杜撰题目条件。\n"
+        "2. 若来源中出现参考答案，原样抄录到 sourceAnswer，与你的解答比对并在 verificationStatus 填 verified/needs_review/conflict。\n"
+        "3. 输出 4 步讲解（lessonSteps）和 3 层启发式引导卡（guideCards）。\n"
+        f"来源内容：\n{protected_source}{repair}"
+    )
+    valid_images = [path for path in (image_paths or []) if isinstance(path, Path) and path.is_file()]
+    use_images = valid_images if (valid_images and runtime.supports_vision()) else None
+    raw, run = runtime.generate_json(
+        prompt,
+        SINGLE_PASS_LESSON_SCHEMA,
+        max_tokens=2200,
+        task="generation.single_pass",
+        image_paths=use_images,
+    )
+    q_type = safe_text(raw.get("questionType"), "short-answer", 30)
+    if q_type not in _ALLOWED_QUESTION_TYPES:
+        q_type = "short-answer"
+    options = safe_string_list(raw.get("options"), [], 8)
+    verification = _build_verification(
+        {
+            "status": raw.get("verificationStatus") or "verified",
+            "sourceAnswer": raw.get("sourceAnswer") or "",
+            "conflicts": raw.get("conflicts") or [],
+            "checks": ["single-pass-multimodal"],
+            "confidence": raw.get("confidence", 0.9),
+            "needsHumanReview": str(raw.get("verificationStatus") or "verified") != "verified",
+        },
+        raw,
+    )
+    question = {
+        "id": new_question_id("singlepass", selected_source or source),
+        "questionType": q_type,
+        "chapter": safe_text(raw.get("chapter"), "教材练习", 80),
+        "knowledgePoint": safe_text(raw.get("knowledgePoint"), "分步推理", 120),
+        "questionNumber": selected_number or safe_text(raw.get("questionNumber"), "", 30),
+        "prompt": normalize_model_math_text(
+            strip_choice_text_from_prompt(clean_question_stem(selected_number, selected_source or source), options)
+        ),
+        "correctAnswer": safe_text(raw.get("correctAnswer"), "", 120),
+        "correctAnswers": safe_string_list(raw.get("correctAnswers"), [], 8),
+        "selectionMode": "multiple" if q_type == "multi-select" else "single",
+        "blanks": _normalized_blanks(raw),
+        "answerSpec": _normalized_answer_spec(raw),
+        "interaction": normalize_question_interaction(raw.get("interaction"), q_type),
+        "givens": safe_string_list(raw.get("givens"), [], 8),
+        "options": options,
+        "subQuestions": _normalized_sub_questions(raw),
+        "imageReferences": selected_images,
+        "sourceProvenance": {
+            "sourceQuestionKey": effective_ir.get("sourceQuestionKey"),
+            "sourcePages": effective_ir.get("sourcePages", []),
+            "sourceBlockIds": effective_ir.get("sourceBlockIds", []),
+            "visualAssetIds": effective_ir.get("visualAssetIds", []),
+            "confidence": effective_ir.get("confidence", 0),
+            "warnings": effective_ir.get("warnings", []),
+            "diagnostics": effective_ir.get("diagnostics", {}),
+            "sourceAnswerReference": effective_ir.get("sourceAnswerReference"),
+            "sourceOrigin": effective_ir.get("sourceOrigin", "markdown-fallback"),
+            "sourceBlocks": effective_ir.get("sourceBlocks", []),
+            "version": "question-ir-v1",
+        },
+        "verification": verification,
+    }
+    single_run = {
+        **run,
+        "pipelineMode": "single-pass-multimodal" if use_images else "single-pass",
+        "stages": [{
+            "name": "single-pass",
+            "provider": run.get("provider"),
+            "model": run.get("model"),
+            "fallback": bool(run.get("fallback")),
+            "schemaVersion": "single-pass-v1",
+            "imageCount": len(use_images or []),
+        }],
+        "imagePlaceholderAudit": audit_image_placeholders(str(raw.get("stem") or ""), placeholder_context),
+    }
+    payload = question_payload(question, _normalized_steps(raw, question), single_run)
+    payload["stageArtifacts"] = {"single-pass": {"raw": copy.deepcopy(raw), "run": copy.deepcopy(single_run)}}
+    cards = _normalized_guide_cards(raw, question["knowledgePoint"], question)
+    lesson_store[question["id"]] = {"payload": payload, "guideCards": cards}
+    return payload, cards, payload["modelRun"]
+
+
 @freeze_prompts
 def generate_question_from_ir(
     question_ir: dict[str, Any],
@@ -531,6 +700,8 @@ def generate_question_from_ir(
     prior_stage_artifacts: dict[str, dict[str, Any]] | None = None,
     repair_errors: list[str] | None = None,
     rerun_token: str | None = None,
+    single_pass: bool | None = None,
+    image_paths: list[Path] | None = None,
 ) -> tuple[dict, list[dict[str, Any]], dict[str, Any]]:
     """以 QuestionIR 为唯一来源事实生成题目；旧 ``generate_lesson`` 只是文本适配器。"""
     source = str(question_ir.get("sourceText") or question_ir.get("stem") or "").strip()
@@ -550,6 +721,26 @@ def generate_question_from_ir(
             run,
         )
         payload["modelRun"] = run
+    elif target_stage is None and _single_pass_enabled(single_pass):
+        try:
+            payload, cards, run = generate_lesson_single_pass(
+                source,
+                repair_errors=repair_errors,
+                asset_dir=asset_dir,
+                question_ir=question_ir,
+                image_paths=image_paths,
+            )
+        except Exception as error:  # noqa: BLE001
+            log_event("model.single_pass.fallback_to_staged", level=30, error_type=type(error).__name__, error=str(error)[:240])
+            payload, cards, run = _staged_lesson(
+                source,
+                repair_errors=repair_errors,
+                asset_dir=asset_dir,
+                target_stage=target_stage,
+                prior_stage_artifacts=prior_stage_artifacts,
+                question_ir=question_ir,
+                rerun_token=rerun_token,
+            )
     else:
         payload, cards, run = _staged_lesson(
             source,
@@ -575,6 +766,8 @@ def generate_lesson(
     target_stage: str | None = None,
     prior_stage_artifacts: dict[str, dict[str, Any]] | None = None,
     rerun_token: str | None = None,
+    single_pass: bool | None = None,
+    image_paths: list[Path] | None = None,
 ) -> tuple[dict, list[dict[str, Any]], dict[str, Any]]:
     """Generate one validated-shape lesson, optionally repairing known errors."""
     selection = runtime.selection
@@ -598,14 +791,33 @@ def generate_lesson(
         return payload, cards, run
 
     try:
-        payload, cards, run = _staged_lesson(
-            source,
-            repair_errors=repair_errors,
-            asset_dir=asset_dir,
-            target_stage=target_stage,
-            prior_stage_artifacts=prior_stage_artifacts,
-            rerun_token=rerun_token,
-        )
+        if target_stage is None and _single_pass_enabled(single_pass):
+            try:
+                payload, cards, run = generate_lesson_single_pass(
+                    source,
+                    repair_errors=repair_errors,
+                    asset_dir=asset_dir,
+                    image_paths=image_paths,
+                )
+            except Exception as error:  # noqa: BLE001
+                log_event("model.single_pass.fallback_to_staged", level=30, error_type=type(error).__name__, error=str(error)[:240])
+                payload, cards, run = _staged_lesson(
+                    source,
+                    repair_errors=repair_errors,
+                    asset_dir=asset_dir,
+                    target_stage=target_stage,
+                    prior_stage_artifacts=prior_stage_artifacts,
+                    rerun_token=rerun_token,
+                )
+        else:
+            payload, cards, run = _staged_lesson(
+                source,
+                repair_errors=repair_errors,
+                asset_dir=asset_dir,
+                target_stage=target_stage,
+                prior_stage_artifacts=prior_stage_artifacts,
+                rerun_token=rerun_token,
+            )
     except Exception as error:
         run = mock_model_run(selection.provider, str(error))
         payload, cards = _fallback_lesson(source, selected_number, selected_source, selected_images, run)

@@ -75,16 +75,16 @@ describe("MistakeCapture job controls", () => {
     render(<MistakeCapture onCreated={onCreated} />);
 
     chooseImage();
-    await user.click(screen.getByRole("button", { name: "加入识别队列" }));
+    await user.click(screen.getByRole("button", { name: "拍好了，直接问 AI" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("response lost"));
-    await user.click(screen.getByRole("button", { name: "加入识别队列" }));
+    await user.click(screen.getByRole("button", { name: "拍好了，直接问 AI" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "取消识别" })).toBeVisible());
 
     expect(queueMistakeImport).toHaveBeenNthCalledWith(
       2,
       expect.any(File),
       expect.any(String),
-      expect.objectContaining({ sourceText: "", originalAnswer: "" }),
+      expect.objectContaining({ sourceText: "", originalAnswer: "", autoConfirm: true }),
     );
     expect(queueMistakeImport.mock.calls[0][1]).toBe(queueMistakeImport.mock.calls[1][1]);
 
@@ -92,7 +92,7 @@ describe("MistakeCapture job controls", () => {
     await waitFor(() => expect(cancelMistakeImportJob).toHaveBeenCalledWith("job-1"));
     expect(onCreated).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "加入识别队列" }));
+    await user.click(screen.getByRole("button", { name: "拍好了，直接问 AI" }));
     await waitFor(() => expect(queueMistakeImport).toHaveBeenCalledTimes(3));
     expect(queueMistakeImport.mock.calls[1][1]).toBe(queueMistakeImport.mock.calls[0][1]);
     expect(queueMistakeImport.mock.calls[2][1]).not.toBe(queueMistakeImport.mock.calls[1][1]);
@@ -105,7 +105,7 @@ describe("MistakeCapture job controls", () => {
     render(<MistakeCapture onCreated={vi.fn()} />);
 
     chooseImage();
-    await user.click(screen.getByRole("button", { name: "加入识别队列" }));
+    await user.click(screen.getByRole("button", { name: "拍好了，直接问 AI" }));
     await waitFor(() => expect(screen.getByRole("button", { name: /重试识别/ })).toBeVisible());
     await user.click(screen.getByRole("button", { name: /重试识别/ }));
 
@@ -165,7 +165,7 @@ describe("MistakeCapture job controls", () => {
     render(<MistakeCapture onCreated={vi.fn()} />);
 
     chooseImage();
-    await user.click(screen.getByRole("button", { name: "加入识别队列" }));
+    await user.click(screen.getByRole("button", { name: "拍好了，直接问 AI" }));
     await waitFor(() => expect(queueMistakeImport).toHaveBeenCalledTimes(1));
 
     setCurrentLearnerId("stu-002");
@@ -184,7 +184,7 @@ describe("MistakeCapture job controls", () => {
     render(<MistakeCapture onCreated={onCreated} />);
 
     chooseImage();
-    await user.click(screen.getByRole("button", { name: "加入识别队列" }));
+    await user.click(screen.getByRole("button", { name: "拍好了，直接问 AI" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "取消识别" })).toBeVisible());
     await user.click(screen.getByRole("button", { name: "取消识别" }));
     await waitFor(() => expect(cancelMistakeImportJob).toHaveBeenCalledWith("job-1"));
@@ -206,7 +206,7 @@ describe("MistakeCapture job controls", () => {
     render(<MistakeCapture onCreated={onCreated} />);
 
     chooseImage();
-    await user.click(screen.getByRole("button", { name: "加入识别队列" }));
+    await user.click(screen.getByRole("button", { name: "拍好了，直接问 AI" }));
     await waitFor(() => expect(screen.getByRole("button", { name: /重试识别/ })).toBeVisible());
     await user.click(screen.getByRole("button", { name: /重试识别/ }));
     await waitFor(() => expect(retryMistakeImportJob).toHaveBeenCalledWith("job-1"));
@@ -225,11 +225,11 @@ describe("MistakeCapture job controls", () => {
 
     chooseImage();
     await user.type(screen.getByPlaceholderText("例如：我算出 x = 2，或上传照片后在这里补充步骤"), "x = 2");
-    await user.type(screen.getByPlaceholderText("可以直接粘贴题干；留空时由 OCR 自动识别"), "题目");
+    await user.type(screen.getByPlaceholderText("可以直接粘贴题干；留空时由 AI 直接读图识别"), "题目");
     setCurrentLearnerId("stu-002");
 
     await waitFor(() => expect(screen.getByRole("button", { name: /拍照或选择图片/ })).toBeVisible());
     expect(screen.getByPlaceholderText("例如：我算出 x = 2，或上传照片后在这里补充步骤")).toHaveValue("");
-    expect(screen.getByPlaceholderText("可以直接粘贴题干；留空时由 OCR 自动识别")).toHaveValue("");
+    expect(screen.getByPlaceholderText("可以直接粘贴题干；留空时由 AI 直接读图识别")).toHaveValue("");
   });
 });

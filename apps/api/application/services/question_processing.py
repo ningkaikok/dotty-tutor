@@ -113,23 +113,35 @@ def _generate_validated_question(
     repair_errors: list[str] = []
     for attempt in range(1, attempts + 1):
         completed_attempts = attempt
+        resolved_image_paths = question_image_paths(asset_dir, images)
         if question_ir is not None:
-            payload, guide_cards, model_run = generate_question_from_ir(
-                question_ir,
-                repair_errors=repair_errors or None,
-                asset_dir=asset_dir,
-            )
+            try:
+                payload, guide_cards, model_run = generate_question_from_ir(
+                    question_ir,
+                    repair_errors=repair_errors or None,
+                    asset_dir=asset_dir,
+                    image_paths=resolved_image_paths,
+                )
+            except TypeError as error:
+                if "unexpected keyword argument 'image_paths'" not in str(error):
+                    raise
+                payload, guide_cards, model_run = generate_question_from_ir(
+                    question_ir,
+                    repair_errors=repair_errors or None,
+                    asset_dir=asset_dir,
+                )
         else:
             try:
                 payload, guide_cards, model_run = generate_lesson(
                     block,
                     repair_errors=repair_errors or None,
                     asset_dir=asset_dir,
+                    image_paths=resolved_image_paths,
                 )
             except TypeError as error:
-                # Preserve third-party/test adapters implementing the old two-argument
-                # generator while the built-in path uses the durable stage cache.
-                if "unexpected keyword argument 'asset_dir'" not in str(error):
+                # Preserve third-party/test adapters implementing older signatures
+                # while the built-in path uses the durable stage cache and vision inputs.
+                if "unexpected keyword argument" not in str(error):
                     raise
                 payload, guide_cards, model_run = generate_lesson(
                     block,

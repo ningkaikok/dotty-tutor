@@ -97,6 +97,12 @@
   line-height: 1.6;
 }
 
+.student-hero-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 14px;
+}
+
 .student-continuous-entry {
   display: flex;
   align-items: center;
@@ -107,6 +113,11 @@
   border: 1px solid color-mix(in srgb, var(--c-brand) 28%, var(--c-line));
   border-radius: var(--radius-lg);
   background: linear-gradient(135deg, var(--c-brand-soft) 0%, var(--c-surface-tint) 100%);
+}
+
+.student-snap-entry {
+  border-color: var(--c-line-strong);
+  background: var(--c-surface-tint);
 }
 
 .student-continuous-entry h2 {

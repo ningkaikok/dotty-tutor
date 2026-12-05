@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { useQualityReviewInbox } from "../quality-review/useQualityReviewInbox";
 import type { QualityReviewInboxMediaTask } from "../../api/qualityReviews";
 import { MaterialDeleteAction } from "./MaterialDeleteAction";
-import { MaterialsHeader } from "./MaterialsHeader";
+import { MaterialsHeader, TeacherWorkspaceNav } from "./MaterialsHeader";
 import { useMaterials } from "./useMaterials";
 import { MaterialCoursewareSummary } from "./MaterialCoursewareSummary";
 import "../chapters/chapters.css";
@@ -80,11 +80,12 @@ export function MaterialsApp() {
 
   return <main className="app-shell materials-shell">
     <MaterialsHeader backTo="/" backLabel="返回首页" subtitle="教材与课程" actions={<Button type="button" disabled={loading || inbox.loading} onClick={refreshAll}>刷新</Button>} />
-    <PageHeader className="materials-heading" eyebrow="教材与课程，一个地方" title="我的教材" description="上传教材或试卷后，在这里完成生成、复核与发布；只有需要你处理的问题会出现在待处理队列中。" actions={<Link className="material-main-action" to="/studio/import">＋ 上传试卷或教材</Link>} />
+    <TeacherWorkspaceNav />
+    <PageHeader className="materials-heading" eyebrow="教师工作台" title="我的教材" description="拖入教材或试卷后由 AI 自动制作课件与练习，正常内容直接可用，只有异常项需要你处理。" actions={<Link className="material-main-action" to="/studio/import">＋ 上传试卷或教材</Link>} />
     <div className="materials-workflow-steps" aria-label="内容生产流程">
-      <div className="materials-workflow-step"><span>1</span><div><strong>上传材料</strong><small>支持数学/英语 PDF 或图片</small></div></div>
-      <div className="materials-workflow-step"><span>2</span><div><strong>生成与复核</strong><small>AI 制作课件或练习，人工确认质量</small></div></div>
-      <div className="materials-workflow-step"><span>3</span><div><strong>发布使用</strong><small>直接授课，或推送给学生与班级</small></div></div>
+      <div className="materials-workflow-step"><span>1</span><div><strong>上传材料</strong><small>支持 PDF 或图片，自动判别教材/试卷</small></div></div>
+      <div className="materials-workflow-step"><span>2</span><div><strong>AI 自动制作</strong><small>自动生成并验算，仅异常项推入待处理</small></div></div>
+      <div className="materials-workflow-step"><span>3</span><div><strong>授课与布置</strong><small>直接授课，或一键布置给班级学生</small></div></div>
     </div>
     <div className="materials-toolbar">
       <label className="materials-search">查找教材或课程<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="输入名称、数学或英语" /></label>

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AppHeader, Badge, Button, Notice, PageShell } from "../../components/ui";
+import { TeacherWorkspaceNav } from "../materials/MaterialsHeader";
 import "./teacher.css";
 import { AssignmentComposer } from "./AssignmentComposer";
 import { AssignmentPlanReview } from "./AssignmentPlanReview";
@@ -32,6 +33,7 @@ export function TeacherClassroomApp() {
   return (
     <PageShell className="teacher-shell">
       <AppHeader backTo="/" subtitle="教师工作台" actions={<Badge tone="brand">{PRODUCT_TERMS.demoBadge}</Badge>} />
+      <TeacherWorkspaceNav />
 
       <section className="teacher-hero">
         <span className="eyebrow">教师主任务</span>
