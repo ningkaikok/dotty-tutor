@@ -4,11 +4,11 @@ import { useNavigate } from "react-router";
 import {
   cancelBackgroundJob,
   generateFullPaper,
-  loadBackgroundJob,
   loadFullPaperSummary,
   processPdfBatch,
   regenerateQuestion,
   retryBackgroundJob,
+  waitForBackgroundJob,
 } from "../../api/textbooks";
 import { requestHelp } from "../../api/tutoring";
 import { PracticeWorkspace } from "../../components/PracticeWorkspace";
@@ -261,21 +261,20 @@ export function TextbookApp() {
     if (!textbookImport?.uploadId || fullPaperRunning) return;
     setFullPaperError("");
     try {
-      let job = fullPaperJob?.status === "failed"
+      const initialJob = fullPaperJob?.status === "failed"
         ? await retryBackgroundJob<FullPaperResult>(fullPaperJob.jobId)
         : await generateFullPaper(textbookImport.uploadId);
-      setFullPaperJob(job);
-      while (job.status === "queued" || job.status === "running") {
-        try {
-          const report = await loadFullPaperSummary(textbookImport.uploadId);
-          setFullPaperSummary(report.summary);
-        } catch {
-          // The Worker may not have persisted its first progress snapshot yet.
-        }
-        await new Promise((resolve) => window.setTimeout(resolve, 800));
-        job = await loadBackgroundJob<FullPaperResult>(job.jobId);
-        setFullPaperJob(job);
-      }
+      setFullPaperJob(initialJob);
+      const uploadId = textbookImport.uploadId;
+      const job = await waitForBackgroundJob<FullPaperResult>(initialJob.jobId, {
+        initial: initialJob,
+        onUpdate: (nextJob) => {
+          setFullPaperJob(nextJob);
+          void loadFullPaperSummary(uploadId)
+            .then((report) => setFullPaperSummary(report.summary))
+            .catch(() => undefined);
+        },
+      });
       if (job.status === "cancelled") return;
       if (job.status !== "succeeded" || !job.result) {
         throw new Error(job.lastError?.message || job.message || "整套练习生成失败");

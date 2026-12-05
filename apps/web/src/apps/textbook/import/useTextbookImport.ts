@@ -20,9 +20,9 @@ import {
   loadLibrary,
   loadLibraryItem,
   loadPdfUploadStatus,
-  loadBackgroundJob,
   retryBackgroundJob,
   uploadPdfChunk,
+  waitForBackgroundJob,
 } from "../../../api/textbooks";
 import {
   loadModels,
@@ -275,15 +275,17 @@ export function useTextbookImport({ onOpenLibraryItem, initialUploadId = "" }: U
           });
         };
         updateJob(activeJob);
-        while (activeJob.status === "queued" || activeJob.status === "running") {
-          await new Promise((resolve) => window.setTimeout(resolve, 800));
-          const [uploadStatus, nextJob] = await Promise.all([
-            withTransientRetry(() => loadPdfUploadStatus(task.uploadId)),
-            withTransientRetry(() => loadBackgroundJob<TextbookImportResult>(activeJob.jobId)),
-          ]);
-          activeJob = nextJob;
-          updateJob(activeJob, uploadStatus);
-        }
+        activeJob = await waitForBackgroundJob<TextbookImportResult>(activeJob.jobId, {
+          initial: activeJob,
+          onUpdate: (nextJob) => {
+            updateJob(nextJob);
+            void loadPdfUploadStatus(task.uploadId)
+              .then((uploadStatus) => updateJob(nextJob, uploadStatus))
+              .catch(() => undefined);
+          },
+        });
+        const finalUploadStatus = await withTransientRetry(() => loadPdfUploadStatus(task.uploadId)).catch(() => undefined);
+        updateJob(activeJob, finalUploadStatus);
         if (activeJob.status !== "succeeded" || !activeJob.result) {
           throw new Error(activeJob.lastError?.message || activeJob.message || "教材识别失败");
         }

@@ -9,7 +9,7 @@ export function VoiceTutorPanel(props: VoiceTutorPanelProps) {
     startRecording, stopRecording, busy, speaking, stopTutorSpeech, recognizing, transcribeInBrowser,
     transcribeWithServer, selectAudioFile, transcript, setTranscript,
     setTranscriptSource, setBrowserConfidence, browserConfidence, savedDraft, savedConfidence,
-    error, setError, notice, confirmAndRespond, cancelResponse, pendingGeneration,
+    error, setError, notice, confirmAndRespond, cancelResponse, pendingGeneration, streamingReply,
   } = useVoiceTutor(props);
   return (
     <section className="voice-tutor panel" aria-label="当前步骤语音追问">
@@ -21,14 +21,19 @@ export function VoiceTutorPanel(props: VoiceTutorPanelProps) {
         <span className="voice-tutor-context">{session?.contextLabel || "正在恢复会话…"}</span>
       </div>
 
-      {session?.turns.length ? (
+      {(session?.turns.length || streamingReply) ? (
         <ol className="voice-tutor-history" aria-label="本步骤语音对话">
-          {session.turns.map((turn) => (
+          {(session?.turns ?? []).map((turn) => (
             <li key={turn.turnId}>
               <p><b>你确认的转写</b><span>{turn.transcript}</span></p>
               <p><b>导师追问</b><span>{turn.response}</span></p>
             </li>
           ))}
+          {streamingReply && (
+            <li key="streaming-reply" aria-live="polite">
+              <p><b>导师追问</b><span>{streamingReply}</span></p>
+            </li>
+          )}
         </ol>
       ) : <p className="voice-tutor-empty">录制或输入你对这一步的疑问，确认后导师会围绕这一步继续追问。</p>}
 

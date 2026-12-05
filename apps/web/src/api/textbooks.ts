@@ -38,14 +38,72 @@ export const loadBackgroundJob = <T = unknown>(jobId: string) => apiGet<Backgrou
 export const cancelBackgroundJob = <T = unknown>(jobId: string) => apiSend<BackgroundJob<T>>("POST", `/api/jobs/${enc(jobId)}/cancel`);
 export const retryBackgroundJob = <T = unknown>(jobId: string) => apiSend<BackgroundJob<T>>("POST", `/api/jobs/${enc(jobId)}/retry`);
 
+const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
+
+export async function waitForBackgroundJob<T = unknown>(
+  jobId: string,
+  options: {
+    initial?: BackgroundJob<T>;
+    onUpdate?: (job: BackgroundJob<T>) => void;
+    signal?: AbortSignal;
+  } = {},
+): Promise<BackgroundJob<T>> {
+  const { initial, onUpdate, signal } = options;
+  if (initial && TERMINAL_JOB_STATUSES.has(initial.status)) {
+    return initial;
+  }
+
+  // Prefer server-sent events in browser runtimes; transparently fall back to
+  // bounded backoff polling when EventSource is unavailable or drops early.
+  if (typeof EventSource !== "undefined" && !signal?.aborted) {
+    const streamed = await new Promise<BackgroundJob<T> | null>((resolve) => {
+      let settled = false;
+      const source = new EventSource(`/api/jobs/${enc(jobId)}/events`);
+      const finish = (result: BackgroundJob<T> | null) => {
+        if (settled) return;
+        settled = true;
+        source.close();
+        signal?.removeEventListener("abort", onAbort);
+        resolve(result);
+      };
+      const onAbort = () => finish(null);
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      const handleSnapshot = (event: Event, terminal: boolean) => {
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as BackgroundJob<T>;
+          onUpdate?.(parsed);
+          if (terminal || TERMINAL_JOB_STATUSES.has(parsed.status)) {
+            finish(parsed);
+          }
+        } catch {
+          finish(null);
+        }
+      };
+      source.addEventListener("progress", (event) => handleSnapshot(event, false));
+      source.addEventListener("complete", (event) => handleSnapshot(event, true));
+      source.addEventListener("error", () => finish(null));
+    });
+    if (streamed) return streamed;
+  }
+
+  let job = initial ?? await loadBackgroundJob<T>(jobId);
+  let delayMs = 400;
+  while (job.status === "queued" || job.status === "running") {
+    if (signal?.aborted) break;
+    await new Promise((resolve) => window.setTimeout(resolve, delayMs));
+    delayMs = Math.min(1500, Math.round(delayMs * 1.5));
+    job = await loadBackgroundJob<T>(jobId);
+    onUpdate?.(job);
+  }
+  return job;
+}
+
 export async function processPdfBatch(uploadId: string, batchId: string, force = false, refreshOcr = false): Promise<BatchProcessResult> {
-  let job = await apiSend<BackgroundJob<BatchProcessResult>>(
+  const initial = await apiSend<BackgroundJob<BatchProcessResult>>(
     "POST", `/api/uploads/${uploadId}/batches/${batchId}/process${qs({ force, refreshOcr })}`,
   );
-  while (job.status === "queued" || job.status === "running") {
-    await new Promise((resolve) => window.setTimeout(resolve, 800));
-    job = await loadBackgroundJob<BatchProcessResult>(job.jobId);
-  }
+  const job = await waitForBackgroundJob<BatchProcessResult>(initial.jobId, { initial });
   if (job.status !== "succeeded" || !job.result) throw new Error(job.lastError?.message || job.message || "批次处理失败");
   return job.result;
 }

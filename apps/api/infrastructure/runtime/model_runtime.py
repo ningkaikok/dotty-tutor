@@ -20,11 +20,14 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
+
+import httpx2
 
 from infrastructure.runtime import selection_store
 from infrastructure.runtime.capabilities import HEALTH_BOOK
@@ -782,6 +785,168 @@ class ModelRuntime:
                 "providerAttempts": 1,
                 "schemaFallback": {"used": False, "reason": None},
             }
+
+
+    def stream_text(
+        self,
+        prompt: str | PromptParts,
+        *,
+        max_tokens: int = 300,
+        selection: ModelSelection | None = None,
+        task: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> Iterator[str]:
+        """Stream plain-text token deltas for low-TTFT interactive tutoring."""
+        stable_chars, dynamic_chars = _prompt_split_chars(prompt)
+        prompt_text = prompt.text if isinstance(prompt, PromptParts) else prompt
+        selected = selection or ModelSelection(self.selection.provider, self.selection.model)
+        provider, model = selected.provider, selected.model
+        if provider == "mock":
+            raise RuntimeError("Mock 模式不调用模型")
+        task_name = task or self.runtime_name
+        snapshot = self.config_snapshot(provider, model, prompt=prompt_text, runtime_name=self.runtime_name)
+        effective_timeout = _effective_timeout(timeout_seconds, snapshot.timeout)
+        started = time.perf_counter()
+        log_event(
+            "model.stream.started",
+            provider=provider, model=model, task=task_name,
+            prompt_chars=len(prompt_text), max_output_tokens=max_tokens,
+        )
+        try:
+            if provider == "ollama":
+                chunks = self._stream_ollama_text(model, prompt_text, max_tokens, timeout_seconds=effective_timeout)
+            elif provider == "deepseek":
+                api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+                if not api_key:
+                    raise RuntimeError("未配置 DEEPSEEK_API_KEY")
+                chunks = self._stream_chat_completions_text(
+                    label="DeepSeek", base_url=DEEPSEEK_BASE_URL, api_key=api_key,
+                    model=model, prompt=prompt_text, max_tokens=max_tokens,
+                    timeout_seconds=effective_timeout, extra_payload={"thinking": {"type": "disabled"}},
+                )
+            elif provider == "openai_compatible":
+                base_url, api_key, _ = openai_compatible_config()
+                if not base_url or not api_key:
+                    raise RuntimeError("未配置 OPENAI_COMPATIBLE_BASE_URL 或 OPENAI_COMPATIBLE_API_KEY")
+                chunks = self._stream_chat_completions_text(
+                    label="OpenAI 兼容接口", base_url=base_url, api_key=api_key,
+                    model=model, prompt=prompt_text, max_tokens=max_tokens,
+                    timeout_seconds=effective_timeout,
+                )
+            else:
+                reply_schema = {
+                    "type": "object",
+                    "properties": {"reply": {"type": "string"}},
+                    "required": ["reply"],
+                    "additionalProperties": False,
+                }
+                parsed, _ = self._codex_json(model, prompt_text, reply_schema, timeout_seconds=effective_timeout)
+                reply_text = str(parsed.get("reply") or "")
+                chunks = iter([reply_text] if reply_text else [])
+            for delta in chunks:
+                if delta:
+                    yield delta
+        except Exception as error:
+            HEALTH_BOOK.mark_failure(provider, model, str(error))
+            self._record_metric(
+                task=task_name, provider=provider, model=model, started=started,
+                status="failed", error_type=type(error).__name__,
+                prompt_chars=len(prompt_text), max_tokens=max_tokens,
+                stable_prompt_chars=stable_chars, dynamic_prompt_chars=dynamic_chars,
+            )
+            log_event(
+                "model.stream.failed",
+                level=40, provider=provider, model=model, task=task_name,
+                duration_ms=round((time.perf_counter() - started) * 1000, 1),
+                error_type=type(error).__name__, error=str(error)[:300],
+            )
+            raise
+        HEALTH_BOOK.mark_success(provider, model)
+        self._record_metric(
+            task=task_name, provider=provider, model=model, started=started,
+            status="succeeded", prompt_chars=len(prompt_text), max_tokens=max_tokens,
+            stable_prompt_chars=stable_chars, dynamic_prompt_chars=dynamic_chars,
+        )
+        log_event(
+            "model.stream.completed",
+            provider=provider, model=model, task=task_name,
+            duration_ms=round((time.perf_counter() - started) * 1000, 1),
+        )
+
+    @staticmethod
+    def _stream_ollama_text(model: str, prompt: str, max_tokens: int, *, timeout_seconds: float) -> Iterator[str]:
+        payload = {
+            "model": model,
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": "你是严谨的中文中学辅导老师。直接输出简洁、温和的中文回复，不要输出 JSON 或 Markdown 代码块。"},
+                {"role": "user", "content": prompt},
+            ],
+            "options": {"temperature": 0.2, "num_ctx": 8192, "num_predict": max_tokens},
+        }
+        try:
+            with httpx2.Client(timeout=timeout_seconds) as client:
+                with client.stream("POST", f"{OLLAMA_BASE_URL}/api/chat", json=payload) as response:
+                    response.raise_for_status()
+                    for line in response.iter_lines():
+                        if not line:
+                            continue
+                        chunk = json.loads(line)
+                        content = (chunk.get("message") or {}).get("content")
+                        if isinstance(content, str) and content:
+                            yield content
+        except (OSError, ValueError, httpx2.HTTPError) as error:
+            raise RuntimeError(f"Ollama 流式调用失败：{error}") from error
+
+    @staticmethod
+    def _stream_chat_completions_text(
+        *,
+        label: str,
+        base_url: str,
+        api_key: str,
+        model: str,
+        prompt: str,
+        max_tokens: int,
+        timeout_seconds: float,
+        extra_payload: dict[str, Any] | None = None,
+    ) -> Iterator[str]:
+        payload: dict[str, Any] = {
+            "model": model,
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": "你是严谨的中文中学辅导老师。直接输出简洁、温和的中文回复，不要输出 JSON 或 Markdown 代码块。"},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+            **(extra_payload or {}),
+        }
+        try:
+            with httpx2.Client(timeout=timeout_seconds) as client:
+                with client.stream(
+                    "POST",
+                    f"{base_url.rstrip('/')}/chat/completions",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                ) as response:
+                    response.raise_for_status()
+                    for raw_line in response.iter_lines():
+                        line = raw_line.strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data = line.removeprefix("data:").strip()
+                        if data == "[DONE]":
+                            break
+                        chunk = json.loads(data)
+                        choices = chunk.get("choices")
+                        if not isinstance(choices, list) or not choices:
+                            continue
+                        delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                        content = delta.get("content") if isinstance(delta, dict) else None
+                        if isinstance(content, str) and content:
+                            yield content
+        except (OSError, ValueError, httpx2.HTTPError) as error:
+            raise RuntimeError(f"{label} 流式调用失败：{error}") from error
 
 
 def parse_json_object(content: str) -> dict[str, Any]:

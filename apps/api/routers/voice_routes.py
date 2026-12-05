@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from fastapi import APIRouter, File, Header, HTTPException, Request, UploadFile
+from fastapi.responses import StreamingResponse
 
 from application.errors import AppError
 from application.services.voice_tutor import VoiceTutorService
@@ -24,6 +26,7 @@ from persistence.voice_store import (
     VoiceSessionConflict,
     VoiceSessionNotFound,
 )
+from routers._common import SSE_HEADERS, format_sse
 
 
 def build_voice_router(*, service: VoiceTutorService) -> APIRouter:
@@ -158,6 +161,33 @@ def build_voice_router(*, service: VoiceTutorService) -> APIRouter:
             transcript_revision=request.transcriptRevision,
             expected_generation=request.expectedGeneration,
         )
+
+    @router.post("/sessions/{session_id}/responses/stream")
+    def respond_stream(
+        http_request: Request,
+        session_id: str,
+        request: VoiceResponseRequest,
+        token: str | None = Header(default=None, alias="X-Voice-Session-Token"),
+    ) -> StreamingResponse:
+        """Stream voice tutor reply deltas over SSE before committing the final turn."""
+        learner_id = learner_for_request(
+            http_request, http_request.headers.get("X-Learner-ID")
+        )
+        stream = call(
+            service.start_response_stream,
+            session_id,
+            capability(token),
+            learner_id=learner_id,
+            turn_id=request.turnId,
+            transcript_revision=request.transcriptRevision,
+            expected_generation=request.expectedGeneration,
+        )
+
+        def sse_frames() -> Iterator[str]:
+            for item in stream:
+                yield format_sse(str(item["event"]), item["data"])
+
+        return StreamingResponse(sse_frames(), media_type="text/event-stream", headers=SSE_HEADERS)
 
     @router.post("/sessions/{session_id}/cancel")
     def cancel(

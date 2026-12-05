@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 from application.errors import AppError
@@ -292,6 +293,122 @@ class VoiceTutorService:
                 turn_id=turn_id,
             )
             raise
+
+    def start_response_stream(
+        self,
+        session_id: str,
+        recovery_token: str,
+        *,
+        learner_id: str,
+        turn_id: str,
+        transcript_revision: int,
+        expected_generation: int,
+    ) -> Iterator[dict[str, Any]]:
+        """Validate session and claim turn before returning an SSE event iterator."""
+        token_hash = self._token_hash(recovery_token)
+        claim = self.store.claim_response(
+            session_id,
+            token_hash,
+            learner_id=learner_id,
+            expected_generation=expected_generation,
+            transcript_revision=transcript_revision,
+            turn_id=turn_id,
+        )
+        if "existingTurn" in claim:
+            session = claim["session"]
+            return iter([{
+                "event": "done",
+                "data": {
+                    "status": "duplicate",
+                    "sessionId": session_id,
+                    "generation": session["generation"],
+                    "turn": claim["existingTurn"],
+                },
+            }])
+
+        generation = claim["generation"]
+        try:
+            session = claim.get("session") or self.store.get(session_id, token_hash, learner_id=learner_id)
+            context = self._session_context(session)
+            prompt = self._prompt(
+                context=context,
+                transcript=claim["confirmedTranscript"]["text"],
+                turns=claim["turns"],
+            )
+            if self.tutor_runtime.selection.provider == "mock":
+                raise AppError(
+                    "陪练模型未配置，当前不能生成语音追问",
+                    status_code=503,
+                    error_code="VOICE_TUTOR_UNAVAILABLE",
+                    retryable=True,
+                )
+        except Exception:
+            self.store.release_response(
+                session_id, token_hash, learner_id=learner_id, generation=generation, turn_id=turn_id,
+            )
+            raise
+
+        def _stream() -> Iterator[dict[str, Any]]:
+            settled = False
+            chunks: list[str] = []
+            try:
+                stream_fn = getattr(self.tutor_runtime, "stream_text", None)
+                if callable(stream_fn):
+                    raw_chunks = stream_fn(prompt, max_tokens=300, task="voice_tutor")
+                    if isinstance(raw_chunks, Iterator):
+                        for delta in raw_chunks:
+                            if isinstance(delta, str) and delta:
+                                chunks.append(delta)
+                                yield {"event": "delta", "data": {"delta": delta}}
+                else:
+                    generated, _run = self.tutor_runtime.generate_json(
+                        prompt, VOICE_REPLY_SCHEMA, max_tokens=300, task="voice_tutor",
+                    )
+                    text = str(generated.get("reply") or "")
+                    if text:
+                        chunks.append(text)
+                        yield {"event": "delta", "data": {"delta": text}}
+                reply = self._validated_reply("".join(chunks))
+                if self._session_context(session) != context:
+                    raise ValueError("语音陪练来源已变化，请重新打开课件")
+                turn = self.store.complete_response(
+                    session_id, token_hash, learner_id=learner_id,
+                    generation=generation, turn_id=turn_id, response=reply,
+                )
+                settled = True
+                if turn is None:
+                    latest = self.store.get(session_id, token_hash, learner_id=learner_id)
+                    yield {
+                        "event": "done",
+                        "data": {
+                            "status": "superseded",
+                            "sessionId": session_id,
+                            "generation": latest["generation"],
+                            "turn": None,
+                        },
+                    }
+                    return
+                yield {
+                    "event": "done",
+                    "data": {
+                        "status": "completed",
+                        "sessionId": session_id,
+                        "generation": generation,
+                        "turn": turn,
+                    },
+                }
+            except Exception as error:
+                yield {
+                    "event": "error",
+                    "data": {"code": type(error).__name__, "message": str(error)[:300]},
+                }
+            finally:
+                if not settled:
+                    self.store.release_response(
+                        session_id, token_hash, learner_id=learner_id, generation=generation, turn_id=turn_id,
+                    )
+
+        return _stream()
 
     def cancel_response(
         self,

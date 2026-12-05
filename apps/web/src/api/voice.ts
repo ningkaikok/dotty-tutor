@@ -65,5 +65,74 @@ export const requestVoiceResponse = (
   method: "POST", headers: { ...sessionHeaders(c), "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
 }).then((r) => parse<VoiceResponse>(r));
 
+export async function streamVoiceResponse(
+  c: VoiceSessionCredential,
+  input: { turnId: string; transcriptRevision: number; expectedGeneration: number },
+  options: { onDelta?: (delta: string) => void; signal?: AbortSignal } = {},
+): Promise<VoiceResponse> {
+  const { onDelta, signal } = options;
+  const response = await fetch(sessionUrl(c, "/responses/stream"), {
+    method: "POST",
+    headers: { ...sessionHeaders(c), "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(input),
+    signal,
+  });
+  if (response.status === 404 || response.status === 405) {
+    return requestVoiceResponse(c, input, signal);
+  }
+  if (!response.ok) {
+    return parse<VoiceResponse>(response);
+  }
+  if (!response.body || typeof response.body.getReader !== "function") {
+    return requestVoiceResponse(c, input, signal);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResponse: VoiceResponse | null = null;
+  let streamError: string | null = null;
+
+  const consumeFrame = (rawFrame: string) => {
+    const lines = rawFrame.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(":")) continue;
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    }
+    if (!dataLines.length) return;
+    const payload = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+    if (eventName === "delta" && typeof payload.delta === "string") {
+      onDelta?.(payload.delta);
+    } else if (eventName === "done") {
+      finalResponse = payload as unknown as VoiceResponse;
+    } else if (eventName === "error") {
+      streamError = typeof payload.message === "string" ? payload.message : "导师暂时无法回应，请稍后重试";
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary !== -1) {
+        consumeFrame(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf("\n\n");
+      }
+    }
+    if (buffer.trim()) consumeFrame(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+  if (streamError) throw new Error(streamError);
+  if (!finalResponse) throw new Error("语音回复流提前中断，请稍后重试");
+  return finalResponse;
+}
+
 export const cancelVoiceResponse = (c: VoiceSessionCredential, expectedGeneration: number) =>
   apiSend<{ cancelled: boolean; session: VoiceSession }>("POST", sessionUrl(c, "/cancel"), { expectedGeneration }, sessionHeaders(c));
