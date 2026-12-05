@@ -36,6 +36,17 @@ SPEAKER_BY_LANGUAGE = {"Chinese": "Serena", "English": "Ryan"}
 JOB_TYPE = "lesson_media.render"
 JOB_MAX_ATTEMPTS = 2
 JOB_TIMEOUT_SECONDS = 600.0
+_REVISION_RESPONSE_KEYS = (
+    "mediaId", "seriesId", "version", "chapterId", "publicationId", "lessonId",
+    "sourceRevisionId", "title", "subject", "license", "distributionScope",
+    "sourceSnapshot", "rendererSnapshot", "scenes", "status", "durationSeconds",
+    "artifactSha256", "consistencyReview", "createdAt", "publishedAt",
+)
+_JOB_SUMMARY_KEYS = ("jobId", "status", "progress", "message", "attemptCount", "maxAttempts", "lastError")
+_BRANCH_COPY_KEYS = (
+    "seriesId", "chapterId", "publicationId", "lessonId", "sourceRevisionId",
+    "title", "subject", "license", "distributionScope",
+)
 
 
 def _fingerprint(payload: Any) -> str:
@@ -45,8 +56,42 @@ def _fingerprint(payload: Any) -> str:
 
 def _text_from_block(block: dict[str, Any]) -> str:
     payload = block.get("payload") or {}
-    markdown = payload.get("markdown") or payload.get("text") or ""
-    return str(markdown).strip()
+    return str(payload.get("markdown") or payload.get("text") or "").strip()
+
+
+def _public_media_item(
+    row: dict[str, Any], *, base_url: str, source_meta: dict[str, Any], query: str = "",
+) -> dict[str, Any]:
+    return {
+        "mediaId": row["mediaId"],
+        "version": row["version"],
+        "title": row["title"],
+        "subject": row["subject"],
+        "sourceRevisionId": row["sourceRevisionId"],
+        "sourceTitle": source_meta.get("sourceTitle"),
+        "sourceUrl": source_meta.get("sourceUrl"),
+        "attributionText": source_meta.get("attributionText"),
+        "durationSeconds": row["durationSeconds"],
+        "videoUrl": f"{base_url}/asset{query}",
+        "captionsUrl": f"{base_url}/captions{query}",
+        "captionsDownloadUrl": f"{base_url}/captions/download{query}",
+    }
+
+
+def _audit_record(
+    row: dict[str, Any], *, actor: dict[str, Any], decision: str, note: str, created_at: float | None = None,
+) -> dict[str, Any]:
+    return {
+        "reviewId": uuid.uuid4().hex,
+        "mediaId": row["mediaId"],
+        "mediaVersion": row["version"],
+        "artifactSha256": row["artifactSha256"],
+        "reviewer": actor["actorId"],
+        "actor": actor,
+        "decision": decision,
+        "note": note,
+        "createdAt": time.time() if created_at is None else created_at,
+    }
 
 
 class LessonMediaService:
@@ -70,6 +115,12 @@ class LessonMediaService:
         self.renderer = renderer or LessonMediaRenderer()
         self.artifact_root = Path(media_store.root) / "lesson-media"
         self.working_root = self.artifact_root / ".working"
+
+    def _require_revision(self, media_id: str) -> dict[str, Any]:
+        row = self.media_store.get_revision(media_id)
+        if not row:
+            raise LookupError("教学视频修订不存在")
+        return row
 
     def _published_chapter(self, chapter_id: str, publication_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         published = self.chapter_service.get_published(chapter_id, publication_id)
@@ -126,7 +177,7 @@ class LessonMediaService:
             source_snapshot, scenes = CoursewarePublicationAdapter(self.courseware_service).storyboard(request)
             self.renderer.validate_storyboard(scenes=scenes, source=source_snapshot)
             return source_snapshot, scenes
-        published, chapter, source = self._published_chapter(request["chapterId"], request["publicationId"])
+        published, _chapter, source = self._published_chapter(request["chapterId"], request["publicationId"])
         if published.get("teachingMode") != "tutorial":
             raise ValueError("视频第一版只接受经过审核并发布的教程章节")
         if published.get("subject") not in {"math", "english"}:
@@ -161,24 +212,16 @@ class LessonMediaService:
             if not narration:
                 raise ValueError("已发布讲解片段清理后为空，请修订课程后重试")
             payload = block.get("payload") or {}
-            refs = payload.get("sourceRefs") or block.get("sourceRefs") or []
-            resolved_refs = self._resolve_source_refs(refs, source)
-            scene = {
+            resolved_refs = self._resolve_source_refs(payload.get("sourceRefs") or block.get("sourceRefs") or [], source)
+            scenes.append({
                 "sceneId": uuid.uuid4().hex,
                 "order": index + 1,
                 "kind": str(payload.get("kind") or block.get("type") or "explanation"),
                 "title": str(payload.get("title") or block.get("title") or f"第 {index + 1} 段讲解"),
                 "narration": narration,
                 "sourceRefs": resolved_refs,
-            }
-            scenes.append(scene)
-            source_blocks.append({
-                "blockIndex": index,
-                "originalMarkdown": markdown,
-                "sourceRefs": resolved_refs,
             })
-        if len(scenes) != len(blocks):
-            raise ValueError("源讲解和分镜映射不完整")
+            source_blocks.append({"blockIndex": index, "originalMarkdown": markdown, "sourceRefs": resolved_refs})
         source_snapshot = {
             "chapterId": request["chapterId"],
             "chapterTitle": published["title"],
@@ -202,71 +245,47 @@ class LessonMediaService:
             "storyboardModel": {"provider": "deterministic-source-transform", "model": None, "promptVersion": None},
         }
         source_snapshot["contentFingerprint"] = _fingerprint({"source": source_snapshot, "scenes": scenes})
-        self.renderer.validate_storyboard(
-            scenes=scenes,
-            source={"chapterTitle": source_snapshot["chapterTitle"], **source_snapshot},
-        )
+        self.renderer.validate_storyboard(scenes=scenes, source={"chapterTitle": source_snapshot["chapterTitle"], **source_snapshot})
         return source_snapshot, scenes
 
     @staticmethod
     def _revision_response(row: dict[str, Any], render_job: dict[str, Any] | None) -> dict[str, Any]:
         source = row["sourceSnapshot"]
         return {
-            "mediaId": row["mediaId"],
-            "seriesId": row["seriesId"],
-            "version": row["version"],
-            "chapterId": row["chapterId"],
-            "publicationId": row["publicationId"],
-            "lessonId": row["lessonId"],
-            "sourceRevisionId": row["sourceRevisionId"],
-            "title": row["title"],
-            "subject": row["subject"],
-            "license": row["license"],
+            **{key: row[key] for key in _REVISION_RESPONSE_KEYS},
             "sourceTitle": source.get("sourceTitle"),
             "sourceUrl": source.get("sourceUrl"),
             "attributionText": source.get("attributionText"),
-            "distributionScope": row["distributionScope"],
-            "sourceSnapshot": source,
-            "rendererSnapshot": row["rendererSnapshot"],
-            "scenes": row["scenes"],
-            "status": row["status"],
-            "durationSeconds": row["durationSeconds"],
-            "artifactSha256": row["artifactSha256"],
-            "consistencyReview": row["consistencyReview"],
-            "renderJob": LessonMediaService._job_summary(render_job),
-            "createdAt": row["createdAt"],
+            "renderJob": {key: render_job[key] for key in _JOB_SUMMARY_KEYS if key in render_job} if render_job else None,
             "reviews": row.get("reviews", []),
-            "publishedAt": row["publishedAt"],
         }
-
-    @staticmethod
-    def _job_summary(job: dict[str, Any] | None) -> dict[str, Any] | None:
-        if not job:
-            return None
-        return {key: job[key] for key in ("jobId", "status", "progress", "message", "attemptCount", "maxAttempts", "lastError") if key in job}
 
     def create_draft(self, request: dict[str, Any], *, created_by: str = "teacher") -> dict[str, Any]:
         source_snapshot, scenes = self._build_storyboard(request)
         if request.get("sourceKind") == "courseware":
             request = {**request, "chapterId": source_snapshot["chapterId"], "lessonId": source_snapshot["lessonId"]}
-            published = {"subject": source_snapshot["subject"]}
+            subject = source_snapshot["subject"]
         else:
-            published = self.chapter_service.get_published(request["chapterId"], request["publicationId"])
-        media_id = uuid.uuid4().hex
-        series_id = uuid.uuid4().hex
-        source_hash = source_snapshot["contentFingerprint"]
-        now = time.time()
+            subject = self.chapter_service.get_published(request["chapterId"], request["publicationId"])["subject"]
+        language = "English" if subject == "english" else "Chinese"
+        scope = (
+            "student"
+            if source_snapshot["license"]
+            and self._student_distribution_allowed(source_snapshot["license"])
+            and source_snapshot.get("distributionScope") != "private"
+            else "local_only"
+        )
         row = self.media_store.create_revision({
-            "mediaId": media_id,
-            "seriesId": series_id,
+            "mediaId": uuid.uuid4().hex,
+            "seriesId": uuid.uuid4().hex,
             "version": 1,
             "chapterId": request["chapterId"],
             "publicationId": request["publicationId"],
             "lessonId": request["lessonId"],
             "sourceRevisionId": request["sourceRevisionId"],
-            "sourceFingerprint": source_hash,
+            "sourceFingerprint": source_snapshot["contentFingerprint"],
             "title": source_snapshot["lessonTitle"],
-            "subject": published["subject"],
+            "subject": subject,
             "license": source_snapshot["license"],
             "sourceSnapshot": source_snapshot,
             "scenes": scenes,
@@ -274,26 +293,26 @@ class LessonMediaService:
                 "implementation": "CairoSVG+FFmpeg",
                 "rendererTemplateVersion": "lesson-media-renderer-v1",
                 "narrationTemplateVersion": NARRATION_TEMPLATE_VERSION,
-                "plannedLanguage": "English" if published["subject"] == "english" else "Chinese",
-                "plannedSpeaker": SPEAKER_BY_LANGUAGE["English" if published["subject"] == "english" else "Chinese"],
-                "plannedInstruct": INSTRUCT_BY_LANGUAGE["English" if published["subject"] == "english" else "Chinese"],
+                "plannedLanguage": language,
+                "plannedSpeaker": SPEAKER_BY_LANGUAGE[language],
+                "plannedInstruct": INSTRUCT_BY_LANGUAGE[language],
             },
             "status": "draft",
-            "distributionScope": "student" if source_snapshot["license"] and self._student_distribution_allowed(source_snapshot["license"]) and source_snapshot.get("distributionScope") != "private" else "local_only",
+            "distributionScope": scope,
             "createdBy": created_by,
-            "createdAt": now,
+            "createdAt": time.time(),
         })
         return self._revision_response(row, None)
 
     @staticmethod
     def _student_distribution_allowed(license_name: str) -> bool:
         normalized = license_name.lower().replace("-", " ")
-        return bool(re.search(r"cc\s*by\s*4(?:\.0)?", normalized)) and not any(term in normalized for term in ("nc", "noncommercial", "non commercial", "sa"))
+        return bool(re.search(r"cc\s*by\s*4(?:\.0)?", normalized)) and not any(
+            term in normalized for term in ("nc", "noncommercial", "non commercial", "sa")
+        )
 
     def get(self, media_id: str) -> dict[str, Any]:
-        row = self.media_store.get_revision(media_id)
-        if not row:
-            raise LookupError("教学视频修订不存在")
+        row = self._require_revision(media_id)
         job = self.jobs.latest_for_payload(JOB_TYPE, "mediaId", media_id)
         if row["status"] == "rendering" and job and job["status"] in {"failed", "cancelled"}:
             if job["status"] == "cancelled":
@@ -305,18 +324,20 @@ class LessonMediaService:
 
     def list_for_lesson(self, chapter_id: str, publication_id: str, lesson_id: str) -> dict[str, Any]:
         rows = self.media_store.list_for_lesson(chapter_id, publication_id, lesson_id)
-        return {"items": [self._revision_response(row, self.jobs.latest_for_payload(JOB_TYPE, "mediaId", row["mediaId"])) for row in rows]}
+        return {
+            "items": [
+                self._revision_response(row, self.jobs.latest_for_payload(JOB_TYPE, "mediaId", row["mediaId"]))
+                for row in rows
+            ]
+        }
 
     def create_revision(self, media_id: str, request: dict[str, Any], *, created_by: str = "teacher") -> dict[str, Any]:
-        prior = self.media_store.get_revision(media_id)
-        if not prior:
-            raise LookupError("教学视频修订不存在")
+        prior = self._require_revision(media_id)
         if prior["version"] != request["expectedVersion"]:
             raise ValueError("分镜已被其他编辑更新，请刷新后重试")
-        if prior["status"] == "published":
-            # Published bytes and their review record remain immutable; edits always branch.
-            pass
-        elif prior["status"] not in {"draft", "consistency_failed", "changes_requested", "consistency_review_required", "approved"}:
+        if prior["status"] not in {
+            "published", "draft", "consistency_failed", "changes_requested", "consistency_review_required", "approved",
+        }:
             raise ValueError("当前视频任务仍在执行，不能修订")
         scenes = copy.deepcopy(prior["scenes"])
         by_id = {scene["sceneId"]: scene for scene in scenes}
@@ -334,10 +355,9 @@ class LessonMediaService:
         )
         source_snapshot = copy.deepcopy(prior["sourceSnapshot"])
         source_snapshot["contentFingerprint"] = _fingerprint({"source": source_snapshot, "scenes": scenes})
-        new_id = uuid.uuid4().hex
         row = self.media_store.create_revision({
-            **{key: prior[key] for key in ("seriesId", "chapterId", "publicationId", "lessonId", "sourceRevisionId", "title", "subject", "license", "distributionScope")},
-            "mediaId": new_id,
+            **{key: prior[key] for key in _BRANCH_COPY_KEYS},
+            "mediaId": uuid.uuid4().hex,
             "version": prior["version"] + 1,
             "sourceFingerprint": source_snapshot["contentFingerprint"],
             "sourceSnapshot": source_snapshot,
@@ -350,9 +370,7 @@ class LessonMediaService:
         return self._revision_response(row, None)
 
     def enqueue_render(self, media_id: str, *, expected_version: int) -> dict[str, Any]:
-        row = self.media_store.get_revision(media_id)
-        if not row:
-            raise LookupError("教学视频修订不存在")
+        row = self._require_revision(media_id)
         if row["version"] != expected_version:
             raise ValueError("教学视频版本已变化，请刷新后重试")
         latest = self.jobs.latest_for_payload(JOB_TYPE, "mediaId", media_id)
@@ -367,20 +385,21 @@ class LessonMediaService:
         if not self.media_store.set_rendering(media_id, expected_version=expected_version):
             raise ValueError("视频状态已变化，请刷新后重试")
         attempt_key = f"lesson-media:{media_id}:v{expected_version}:render:{uuid.uuid4().hex[:8]}"
-        payload = {
-            "mediaId": media_id,
-            "version": expected_version,
-            "idempotencyKey": attempt_key,
-            "deadlineSeconds": JOB_TIMEOUT_SECONDS,
-            "rendererSnapshot": row["rendererSnapshot"],
-        }
-        job = self.jobs.create_job(JOB_TYPE, payload, idempotency_key=attempt_key, max_attempts=JOB_MAX_ATTEMPTS)
-        return job
+        return self.jobs.create_job(
+            JOB_TYPE,
+            {
+                "mediaId": media_id,
+                "version": expected_version,
+                "idempotencyKey": attempt_key,
+                "deadlineSeconds": JOB_TIMEOUT_SECONDS,
+                "rendererSnapshot": row["rendererSnapshot"],
+            },
+            idempotency_key=attempt_key,
+            max_attempts=JOB_MAX_ATTEMPTS,
+        )
 
     def cancel_render(self, media_id: str) -> dict[str, Any]:
-        row = self.media_store.get_revision(media_id)
-        if not row:
-            raise LookupError("教学视频修订不存在")
+        row = self._require_revision(media_id)
         job = self.jobs.latest_for_payload(JOB_TYPE, "mediaId", media_id)
         if not job or job["status"] not in {"queued", "running"}:
             raise ValueError("没有可取消的视频渲染任务")
@@ -400,21 +419,15 @@ class LessonMediaService:
         lesson = next((item for item in published["lessons"] if item.get("lessonId") == row["lessonId"]), None)
         if not lesson or lesson.get("status") != "published" or source.get("sourceRevisionId") != row["sourceRevisionId"]:
             raise ValueError("来源课程或发布版本已删除或变更，视频不能继续发布")
-        source_refs = [ref for scene in row["scenes"] for ref in scene.get("sourceRefs", [])]
-        self._resolve_source_refs(source_refs, source)
+        self._resolve_source_refs([ref for scene in row["scenes"] for ref in scene.get("sourceRefs", [])], source)
 
     @staticmethod
     def _audio_result(result: Any, *, narration: str, language: str, speaker: str, instruct: str) -> dict[str, Any]:
         if isinstance(result, dict):
             audio = result.get("audio")
-            provider = str(result.get("provider") or "unknown")
-            model = str(result.get("model") or "unknown")
-            media_type = str(result.get("mediaType") or "audio/wav")
+            provider, model, media_type = str(result.get("provider") or "unknown"), str(result.get("model") or "unknown"), str(result.get("mediaType") or "audio/wav")
         else:
-            audio = result.audio
-            provider = str(result.provider)
-            model = str(result.model)
-            media_type = str(result.media_type)
+            audio, provider, model, media_type = result.audio, str(result.provider), str(result.model), str(result.media_type)
         if not isinstance(audio, bytes) or not audio:
             raise TerminalJobError("TTS runtime 未返回音频")
         return {
@@ -440,8 +453,7 @@ class LessonMediaService:
             raise TerminalJobError("视频版本或状态已变化，当前任务已失效")
         deadline = time.monotonic() + min(float(payload.get("deadlineSeconds", JOB_TIMEOUT_SECONDS)), JOB_TIMEOUT_SECONDS)
         language = "English" if row["subject"] == "english" else "Chinese"
-        speaker = SPEAKER_BY_LANGUAGE[language]
-        instruct = INSTRUCT_BY_LANGUAGE[language]
+        speaker, instruct = SPEAKER_BY_LANGUAGE[language], INSTRUCT_BY_LANGUAGE[language]
         try:
             self._validate_sources_still_published(row)
             speech: list[dict[str, Any]] = []
@@ -454,11 +466,7 @@ class LessonMediaService:
                     raise TimeoutError("视频生成超过 10 分钟时限")
                 try:
                     tts_result = self.speech_runtime.synthesize(
-                        narration,
-                        language=language,
-                        speaker=speaker,
-                        instruct=instruct,
-                        timeout_seconds=min(90.0, remaining),
+                        narration, language=language, speaker=speaker, instruct=instruct, timeout_seconds=min(90.0, remaining),
                     )
                 except TtsRuntimeError as error:
                     raise RetryableJobError(str(error)) from error
@@ -473,7 +481,7 @@ class LessonMediaService:
                 deadline=deadline,
             )
             if cancellation_check():
-                self._discard_render_output(rendered)
+                self._delete_artifacts(rendered.video_path, rendered.captions_path)
                 raise JobCancelled()
             video_hash = hashlib.sha256(rendered.video_path.read_bytes()).hexdigest()
             captions_hash = hashlib.sha256(rendered.captions_path.read_bytes()).hexdigest()
@@ -495,7 +503,16 @@ class LessonMediaService:
                 self.media_store.discard_render(media_id, expected_version=row["version"])
                 self._delete_artifacts(video_final, captions_final)
 
-            return CancellableJobResult({"mediaId": media_id, "version": row["version"], "status": "consistency_review_required" if rendered.consistency_review["passed"] else "consistency_failed", "artifactSha256": video_hash, "durationSeconds": rendered.duration_seconds}, cleanup_cancelled_success)
+            return CancellableJobResult(
+                {
+                    "mediaId": media_id,
+                    "version": row["version"],
+                    "status": "consistency_review_required" if rendered.consistency_review["passed"] else "consistency_failed",
+                    "artifactSha256": video_hash,
+                    "durationSeconds": rendered.duration_seconds,
+                },
+                cleanup_cancelled_success,
+            )
         except JobCancelled:
             self.media_store.cancel_render(media_id, expected_version=row["version"])
             raise
@@ -522,8 +539,7 @@ class LessonMediaService:
             (rendered.captions_path, captions_final, captions_hash),
         ):
             if final.exists():
-                actual = hashlib.sha256(final.read_bytes()).hexdigest()
-                if actual != expected_hash:
+                if hashlib.sha256(final.read_bytes()).hexdigest() != expected_hash:
                     raise RuntimeError("不可变媒体路径发生内容冲突")
                 temporary.unlink(missing_ok=True)
             else:
@@ -540,67 +556,52 @@ class LessonMediaService:
             except OSError:
                 continue
 
-    def _discard_render_output(self, rendered: RenderedLessonMedia) -> None:
-        self._delete_artifacts(rendered.video_path, rendered.captions_path)
+    def _verify_artifacts(
+        self,
+        row: dict[str, Any],
+        *,
+        missing_error: Exception,
+        video_hash_msg: str,
+        caption_hash_msg: str,
+    ) -> tuple[Path, Path]:
+        video = self._artifact_path(row["artifactPath"])
+        captions = self._artifact_path(row["captionsPath"])
+        if not video.is_file() or not captions.is_file():
+            raise missing_error
+        if hashlib.sha256(video.read_bytes()).hexdigest() != row["artifactSha256"]:
+            raise ValueError(video_hash_msg)
+        if hashlib.sha256(captions.read_bytes()).hexdigest() != row["captionsSha256"]:
+            raise ValueError(caption_hash_msg)
+        return video, captions
 
     def review(self, media_id: str, request: dict[str, Any], *, actor: dict[str, Any]) -> dict[str, Any]:
-        row = self.media_store.get_revision(media_id)
-        if not row:
-            raise LookupError("教学视频修订不存在")
+        row = self._require_revision(media_id)
         if row["status"] != "consistency_review_required" or not row["consistencyReview"]:
             raise ValueError("视频尚未通过自动一致性审校")
-        review_check = row["consistencyReview"]
-        if not review_check["passed"] or not row["artifactSha256"] or not row["captionsSha256"]:
+        if not row["consistencyReview"]["passed"] or not row["artifactSha256"] or not row["captionsSha256"]:
             raise ValueError("一致性检查未通过，不能人工批准")
         self._validate_sources_still_published(row)
-        video_path = self._artifact_path(row["artifactPath"])
-        caption_path = self._artifact_path(row["captionsPath"])
-        if not video_path.is_file() or not caption_path.is_file():
-            raise ValueError("视频或字幕产物缺失，不能人工批准")
-        if hashlib.sha256(video_path.read_bytes()).hexdigest() != row["artifactSha256"]:
-            raise ValueError("视频文件哈希与审核快照不匹配")
-        if hashlib.sha256(caption_path.read_bytes()).hexdigest() != row["captionsSha256"]:
-            raise ValueError("字幕文件哈希与审核快照不匹配")
-        if request["decision"] == "approve":
-            new_status = "approved"
-        else:
-            new_status = "changes_requested"
-        review_record = {
-            "reviewId": uuid.uuid4().hex,
-            "mediaId": media_id,
-            "mediaVersion": row["version"],
-            "artifactSha256": row["artifactSha256"],
-            "reviewer": actor["actorId"],
-            "actor": actor,
-            "decision": request["decision"],
-            "note": request.get("note", ""),
-            "createdAt": time.time(),
-        }
-        if not self.media_store.add_review_and_transition(review_record, expected_status=row["status"], new_status=new_status):
+        self._verify_artifacts(
+            row,
+            missing_error=ValueError("视频或字幕产物缺失，不能人工批准"),
+            video_hash_msg="视频文件哈希与审核快照不匹配",
+            caption_hash_msg="字幕文件哈希与审核快照不匹配",
+        )
+        new_status = "approved" if request["decision"] == "approve" else "changes_requested"
+        record = _audit_record(row, actor=actor, decision=request["decision"], note=request.get("note", ""))
+        if not self.media_store.add_review_and_transition(record, expected_status=row["status"], new_status=new_status):
             raise ValueError("视频修订已被其他操作更新，请刷新后重试")
         return self.get(media_id)
 
     def publish(self, media_id: str, *, actor: dict[str, Any], note: str = "") -> dict[str, Any]:
-        row = self.media_store.get_revision(media_id)
-        if not row:
-            raise LookupError("教学视频修订不存在")
+        row = self._require_revision(media_id)
         if row["status"] != "approved" or not row["artifactSha256"]:
             raise ValueError("视频需要通过一致性检查和人工批准后才能发布")
         self._validate_sources_still_published(row)
         self._validated_public_paths(row)
         now = time.time()
-        publish_record = {
-            "reviewId": uuid.uuid4().hex,
-            "mediaId": media_id,
-            "mediaVersion": row["version"],
-            "artifactSha256": row["artifactSha256"],
-            "reviewer": actor["actorId"],
-            "actor": actor,
-            "decision": "publish",
-            "note": note,
-            "createdAt": now,
-        }
-        if not self.media_store.publish_with_audit(publish_record, published_at=now):
+        record = _audit_record(row, actor=actor, decision="publish", note=note, created_at=now)
+        if not self.media_store.publish_with_audit(record, published_at=now):
             raise ValueError("视频审核状态已变化，请刷新后重试")
         return self.get(media_id)
 
@@ -613,14 +614,14 @@ class LessonMediaService:
             raise LookupError("已发布课程不存在")
         if lesson.get("sourceRevisionId") is None:
             raise ValueError("已发布课程缺少来源版本")
-        rows = self.media_store.list_for_lesson(chapter_id, publication_id, lesson_id)
         newest_by_series: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            if row["sourceSnapshot"].get("sourceKind") == "courseware":
-                continue
-            if row["status"] != "published" or row["distributionScope"] != "student":
-                continue
-            if row["sourceRevisionId"] != lesson["sourceRevisionId"]:
+        for row in self.media_store.list_for_lesson(chapter_id, publication_id, lesson_id):
+            if (
+                row["sourceSnapshot"].get("sourceKind") == "courseware"
+                or row["status"] != "published"
+                or row["distributionScope"] != "student"
+                or row["sourceRevisionId"] != lesson["sourceRevisionId"]
+            ):
                 continue
             current = newest_by_series.get(row["seriesId"])
             if current is None or row["version"] > current["version"]:
@@ -633,22 +634,11 @@ class LessonMediaService:
                 self._validated_public_paths(row)
             except (LookupError, ValueError):
                 continue
-            base = f"/api/chapters/{chapter_id}/media/published/{row['mediaId']}"
-            source = row["sourceSnapshot"]
-            items.append({
-                "mediaId": row["mediaId"],
-                "version": row["version"],
-                "title": row["title"],
-                "subject": row["subject"],
-                "sourceRevisionId": row["sourceRevisionId"],
-                "sourceTitle": source.get("sourceTitle"),
-                "sourceUrl": source.get("sourceUrl"),
-                "attributionText": source.get("attributionText"),
-                "durationSeconds": row["durationSeconds"],
-                "videoUrl": f"{base}/asset",
-                "captionsUrl": f"{base}/captions",
-                "captionsDownloadUrl": f"{base}/captions/download",
-            })
+            items.append(_public_media_item(
+                row,
+                base_url=f"/api/chapters/{chapter_id}/media/published/{row['mediaId']}",
+                source_meta=row["sourceSnapshot"],
+            ))
         items.sort(key=lambda item: (item["title"], item["version"]))
         return {
             "chapterId": chapter_id,
@@ -665,7 +655,8 @@ class LessonMediaService:
 
         adapter = CoursewarePublicationAdapter(self.courseware_service)
         publication, _source = adapter.load(courseware_id, publication_id, public=public)
-        rows = self.media_store.list_for_lesson(publication["snapshot"]["chapterId"], publication_id, f"courseware:{courseware_id}")
+        chapter_id = publication["snapshot"]["chapterId"]
+        rows = self.media_store.list_for_lesson(chapter_id, publication_id, f"courseware:{courseware_id}")
         items = []
         for row in rows:
             if row["sourceSnapshot"].get("sourceKind") != "courseware" or row["sourceSnapshot"].get("coursewareId") != courseware_id:
@@ -682,23 +673,25 @@ class LessonMediaService:
                 continue
             if not row["durationSeconds"] or not row["artifactSha256"] or not row["captionsSha256"]:
                 continue
-            base = f"/api/courseware/{courseware_id}/media/published/{row['mediaId']}"
-            query = f"?publicationId={publication_id}"
-            items.append({"mediaId": row["mediaId"], "version": row["version"], "title": row["title"],
-                          "subject": row["subject"], "sourceRevisionId": row["sourceRevisionId"],
-                          "sourceTitle": publication.get("sourceTitle"), "sourceUrl": publication.get("sourceUrl"),
-                          "attributionText": publication.get("attributionText"), "durationSeconds": row["durationSeconds"],
-                          "videoUrl": f"{base}/asset{query}", "captionsUrl": f"{base}/captions{query}",
-                          "captionsDownloadUrl": f"{base}/captions/download{query}"})
-        return {"chapterId": publication["snapshot"]["chapterId"], "publicationId": publication_id,
-                "lessonId": f"courseware:{courseware_id}", "sourceRevisionId": publication["sourceRevisionId"], "items": items}
+            items.append(_public_media_item(
+                row,
+                base_url=f"/api/courseware/{courseware_id}/media/published/{row['mediaId']}",
+                source_meta=publication,
+                query=f"?publicationId={publication_id}",
+            ))
+        return {
+            "chapterId": chapter_id,
+            "publicationId": publication_id,
+            "lessonId": f"courseware:{courseware_id}",
+            "sourceRevisionId": publication["sourceRevisionId"],
+            "items": items,
+        }
 
     def courseware_asset(self, courseware_id: str, publication_id: str, media_id: str, *, kind: str) -> Path:
         published = self.list_for_courseware(courseware_id, publication_id, public=True)
         if not any(item["mediaId"] == media_id for item in published["items"]):
             raise LookupError("指定课件发布版本没有此视频")
-        row = self.media_store.get_revision(media_id)
-        paths = self._validated_public_paths(row)
+        paths = self._validated_public_paths(self.media_store.get_revision(media_id))
         return paths[0] if kind == "asset" else paths[1]
 
     def _artifact_path(self, relative_path: str | None) -> Path:
@@ -711,15 +704,12 @@ class LessonMediaService:
         return resolved
 
     def _validated_public_paths(self, row: dict[str, Any]) -> tuple[Path, Path]:
-        video = self._artifact_path(row["artifactPath"])
-        captions = self._artifact_path(row["captionsPath"])
-        if not video.is_file() or not captions.is_file():
-            raise LookupError("已发布媒体文件不存在")
-        if hashlib.sha256(video.read_bytes()).hexdigest() != row["artifactSha256"]:
-            raise ValueError("视频文件校验失败")
-        if hashlib.sha256(captions.read_bytes()).hexdigest() != row["captionsSha256"]:
-            raise ValueError("字幕文件校验失败")
-        return video, captions
+        return self._verify_artifacts(
+            row,
+            missing_error=LookupError("已发布媒体文件不存在"),
+            video_hash_msg="视频文件校验失败",
+            caption_hash_msg="字幕文件校验失败",
+        )
 
     def public_asset(self, chapter_id: str, media_id: str, *, kind: str) -> Path:
         row = self.media_store.get_revision(media_id)
@@ -734,11 +724,11 @@ class LessonMediaService:
     def teacher_asset(self, media_id: str, *, kind: str) -> Path:
         """Serve the exact versioned bytes to a teacher for manual review."""
         row = self.media_store.get_revision(media_id)
-        if not row or row["status"] not in {
-            "consistency_review_required", "consistency_failed", "approved", "published",
-        }:
-            raise LookupError("教学视频尚无可供审校的渲染产物")
-        if not row.get("consistencyReview"):
+        if (
+            not row
+            or row["status"] not in {"consistency_review_required", "consistency_failed", "approved", "published"}
+            or not row.get("consistencyReview")
+        ):
             raise LookupError("教学视频尚无可供审校的渲染产物")
         video, captions = self._validated_public_paths(row)
         return video if kind == "asset" else captions
