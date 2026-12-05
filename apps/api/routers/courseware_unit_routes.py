@@ -30,11 +30,7 @@ def build_courseware_unit_router(service: CoursewareUnitService) -> APIRouter:
         except ValueError as error:
             raise AppError(str(error), status_code=409, error_code="COURSEWARE_POSITION_CONFLICT") from error
 
-    def teacher(request: Request) -> None:
-        if getattr(request.app.state, "auth_mode", "demo") == "protected":
-            actor = getattr(request.state, "actor", None)
-            if not actor or actor.get("role") != "teacher":
-                raise AppError("此操作需要教师会话", status_code=403, error_code="TEACHER_SESSION_REQUIRED")
+    from routers._common import teacher_actor_id as teacher
 
     @router.get("/courseware-units", response_model=CoursewareUnitsResponse)
     def list_units(request: Request, learnerId: str | None = None) -> dict[str, Any]:

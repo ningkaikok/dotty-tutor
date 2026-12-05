@@ -38,7 +38,6 @@ class AssignmentPlanningStore:
         run_id: str | None,
         created_at: float,
     ) -> dict[str, Any]:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             connection.execute(assignment_plans.insert().values(
                 plan_id=plan_id,
@@ -59,13 +58,11 @@ class AssignmentPlanningStore:
         return self.get(plan_id)  # type: ignore[return-value]
 
     def get(self, plan_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(select(assignment_plans).where(assignment_plans.c.plan_id == plan_id)).mappings().first()
         return self._serialize(row) if row else None
 
     def update_result(self, plan_id: str, result: dict[str, Any], *, updated_at: float) -> None:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             connection.execute(
                 update(assignment_plans).where(assignment_plans.c.plan_id == plan_id).values(
@@ -79,7 +76,6 @@ class AssignmentPlanningStore:
         run_id: str | None, created_at: float,
     ) -> dict[str, Any]:
         """Persist the final generated paper as its own confirmable plan."""
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             connection.execute(assignment_plans.insert().values(
                 plan_id=plan_id, class_id=class_id, publication_id=publication_id,
@@ -93,7 +89,6 @@ class AssignmentPlanningStore:
 
     def list_mastery_states(self, learner_ids: list[str]) -> list[dict[str, Any]]:
         """Join publication-scoped IDs to their publication/name for planning only."""
-        self._ensure_initialized()
         if not learner_ids:
             return []
         with self.engine.connect() as connection:
@@ -132,7 +127,6 @@ class AssignmentPlanningStore:
         created_at: float,
     ) -> dict[str, Any]:
         """Atomically confirm a draft and create exactly one assignment."""
-        self._ensure_initialized()
         from persistence.schema import assignments, lesson_publications
 
         with self.engine.begin() as connection:

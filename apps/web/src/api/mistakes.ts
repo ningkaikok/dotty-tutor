@@ -1,77 +1,34 @@
 import type { MistakeConfirmation, MistakeItem } from "../types/mistake";
 import type { BackgroundJob } from "../types/textbook";
-import { parse } from "./client";
+import { apiGet, apiSend, enc, parse, qs } from "./client";
 import { currentLearnerId } from "./identity";
 
-export async function importMistake(
-  file: File,
-  input: { sourceText?: string; originalAnswer?: string; learnerId?: string } = {},
-): Promise<MistakeItem> {
+function mistakeForm(file: File, input: { sourceText?: string; originalAnswer?: string; learnerId?: string }, captureId?: string) {
   const body = new FormData();
   body.append("file", file);
+  if (captureId !== undefined) body.append("captureId", captureId);
   body.append("sourceText", input.sourceText ?? "");
   body.append("originalAnswer", input.originalAnswer ?? "");
   body.append("learnerId", input.learnerId ?? currentLearnerId());
-  return parse<MistakeItem>(await fetch("/api/mistakes/import", { method: "POST", body }));
+  return body;
 }
 
-export async function queueMistakeImport(
-  file: File,
-  captureId: string,
-  input: { sourceText?: string; originalAnswer?: string; learnerId?: string } = {},
-): Promise<BackgroundJob<MistakeItem> & { captureId: string }> {
-  const body = new FormData();
-  body.append("file", file);
-  body.append("captureId", captureId);
-  body.append("sourceText", input.sourceText ?? "");
-  body.append("originalAnswer", input.originalAnswer ?? "");
-  body.append("learnerId", input.learnerId ?? currentLearnerId());
-  return parse<BackgroundJob<MistakeItem> & { captureId: string }>(
-    await fetch("/api/mistakes/import-jobs", { method: "POST", body }),
-  );
-}
+export const importMistake = (file: File, input: { sourceText?: string; originalAnswer?: string; learnerId?: string } = {}) =>
+  fetch("/api/mistakes/import", { method: "POST", body: mistakeForm(file, input) }).then((r) => parse<MistakeItem>(r));
 
-export async function loadMistakeImportJob(jobId: string): Promise<BackgroundJob<MistakeItem>> {
-  return parse<BackgroundJob<MistakeItem>>(
-    await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" }),
-  );
-}
+export const queueMistakeImport = (
+  file: File, captureId: string, input: { sourceText?: string; originalAnswer?: string; learnerId?: string } = {},
+) => fetch("/api/mistakes/import-jobs", { method: "POST", body: mistakeForm(file, input, captureId) })
+  .then((r) => parse<BackgroundJob<MistakeItem> & { captureId: string }>(r));
 
-export async function cancelMistakeImportJob(jobId: string): Promise<BackgroundJob<MistakeItem>> {
-  return parse<BackgroundJob<MistakeItem>>(
-    await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }),
-  );
-}
-
-export async function retryMistakeImportJob(jobId: string): Promise<BackgroundJob<MistakeItem>> {
-  return parse<BackgroundJob<MistakeItem>>(
-    await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" }),
-  );
-}
-
-export async function loadMistakes(learnerId: string = currentLearnerId(), signal?: AbortSignal): Promise<MistakeItem[]> {
-  const result = await parse<{ items: MistakeItem[] }>(
-    await fetch(`/api/mistakes?learnerId=${encodeURIComponent(learnerId)}`, { cache: "no-store", signal }),
-  );
-  return result.items;
-}
-
-export async function loadMistake(mistakeId: string, signal?: AbortSignal): Promise<MistakeItem> {
-  return parse<MistakeItem>(await fetch(`/api/mistakes/${encodeURIComponent(mistakeId)}`, { cache: "no-store", signal }));
-}
-
-export async function confirmMistake(mistakeId: string, input: MistakeConfirmation): Promise<MistakeItem> {
-  return parse<MistakeItem>(await fetch(`/api/mistakes/${mistakeId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  }));
-}
-
-export async function archiveMistake(mistakeId: string): Promise<void> {
-  await parse<MistakeItem>(await fetch(`/api/mistakes/${mistakeId}/archive`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ archived: true }),
-  }));
-}
+export const loadMistakeImportJob = (jobId: string) => apiGet<BackgroundJob<MistakeItem>>(`/api/jobs/${enc(jobId)}`);
+export const cancelMistakeImportJob = (jobId: string) => apiSend<BackgroundJob<MistakeItem>>("POST", `/api/jobs/${enc(jobId)}/cancel`);
+export const retryMistakeImportJob = (jobId: string) => apiSend<BackgroundJob<MistakeItem>>("POST", `/api/jobs/${enc(jobId)}/retry`);
+export const loadMistakes = (learnerId: string = currentLearnerId(), signal?: AbortSignal) =>
+  apiGet<{ items: MistakeItem[] }>(`/api/mistakes${qs({ learnerId })}`, signal).then((r) => r.items);
+export const loadMistake = (mistakeId: string, signal?: AbortSignal) =>
+  apiGet<MistakeItem>(`/api/mistakes/${enc(mistakeId)}`, signal);
+export const confirmMistake = (mistakeId: string, input: MistakeConfirmation) => apiSend<MistakeItem>("PATCH", `/api/mistakes/${mistakeId}`, input);
+export const archiveMistake = async (mistakeId: string): Promise<void> => {
+  await apiSend<MistakeItem>("PATCH", `/api/mistakes/${mistakeId}/archive`, { archived: true });
+};

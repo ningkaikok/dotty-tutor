@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Query, Response
 from fastapi.responses import FileResponse
 
 from domain.contracts.courseware_search import (
@@ -16,13 +16,7 @@ from domain.contracts.courseware_search import (
 def build_courseware_search_router(service: Any) -> APIRouter:
     router = APIRouter(prefix="/api/courseware/{courseware_id}/source-search", tags=["courseware-search"])
 
-    def call(fn: Any, *args: Any, **kwargs: Any) -> Any:
-        try:
-            return fn(*args, **kwargs)
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+    from routers._common import http_call as call
 
     @router.get("", response_model=CoursewareSourceSearchResponse)
     def search(courseware_id: str, response: Response, publicationId: str = Query(min_length=1, max_length=64),

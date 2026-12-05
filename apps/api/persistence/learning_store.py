@@ -45,7 +45,6 @@ class LearningStore(DatabaseStore):
     """
 
     def save_lesson(self, document: dict[str, Any]) -> dict[str, Any]:
-        self._ensure_initialized()
         now = time.time()
         values = {
             "lesson_id": document["lessonId"],
@@ -109,7 +108,6 @@ class LearningStore(DatabaseStore):
         return self.load_lesson(document["lessonId"]) or document
 
     def load_lesson(self, lesson_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.read_connection() as connection:
             row = connection.execute(
                 select(lesson_documents).where(lesson_documents.c.lesson_id == lesson_id)
@@ -136,7 +134,6 @@ class LearningStore(DatabaseStore):
 
     def list_lessons(self, status: str | None = None) -> list[dict[str, Any]]:
         """按更新时间列出课程，供工作台和发布视图使用。"""
-        self._ensure_initialized()
         query = select(lesson_documents).order_by(lesson_documents.c.updated_at.desc())
         if status:
             query = query.where(lesson_documents.c.status == status)
@@ -173,7 +170,6 @@ class LearningStore(DatabaseStore):
 
     def update_lesson_status(self, lesson_id: str, status: str) -> dict[str, Any] | None:
         """只改变课程发布状态，不重写题目正文和审核证据。"""
-        self._ensure_initialized()
         with self.atomic() as connection:
             row = connection.execute(select(
                 lesson_documents.c.source_upload_id,
@@ -227,7 +223,6 @@ class LearningStore(DatabaseStore):
         lesson_ids: list[str], status: str, created_at: float, version: int,
         revision_of: str | None, allow_chapter: bool,
     ) -> dict[str, Any]:
-        self._ensure_initialized()
         if len(lesson_ids) != len(set(lesson_ids)):
             raise ValueError("互动试卷不能包含重复题目")
         if not allow_chapter and self.is_chapter_lesson_ids(lesson_ids):
@@ -268,7 +263,6 @@ class LearningStore(DatabaseStore):
         return self.load_publication(publication_id)  # type: ignore[return-value]
 
     def load_publication(self, publication_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.read_connection() as connection:
             row = connection.execute(
                 select(lesson_publications).where(
@@ -301,7 +295,6 @@ class LearningStore(DatabaseStore):
         }
 
     def list_publications(self, status: str | None = None) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         query = select(lesson_publications).order_by(lesson_publications.c.updated_at.desc())
         if status:
             query = query.where(lesson_publications.c.status == status)
@@ -373,7 +366,6 @@ class LearningStore(DatabaseStore):
         生成阶段已对单题做有限重试；最终发布边界会移除残留坏题，使其余合格题可以发布。
         如果没有任何题通过，整份试卷仍以失败关闭，绝不发布空试卷或未验证题目。
         """
-        self._ensure_initialized()
         recovery: dict[str, Any] | None = None
         with self.atomic() as connection:
             publication = connection.execute(
@@ -509,7 +501,6 @@ class LearningStore(DatabaseStore):
         started_at: float,
         allow_chapter: bool,
     ) -> dict[str, Any]:
-        self._ensure_initialized()
         publication = self.load_publication(publication_id)
         if not publication or publication.get("status") != "published":
             raise LookupError("已发布互动试卷不存在")
@@ -572,7 +563,6 @@ class LearningStore(DatabaseStore):
     ) -> dict[str, Any]:
         # Keep the optional argument for direct-store callers during the
         # transition, but never use client-provided text as identity data.
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             session = connection.execute(
                 select(learning_sessions).where(
@@ -976,7 +966,6 @@ class LearningStore(DatabaseStore):
         }
 
     def get_learning_session(self, session_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             session = connection.execute(
                 select(learning_sessions).where(learning_sessions.c.session_id == session_id)
@@ -1026,7 +1015,6 @@ class LearningStore(DatabaseStore):
         }
 
     def list_mastery(self, learner_id: str) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(mastery_states)
@@ -1050,7 +1038,6 @@ class LearningStore(DatabaseStore):
 
     def counts(self) -> dict[str, int]:
         """Return row counts for migration verification and diagnostics."""
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             return {
                 "upload_jobs": connection.scalar(

@@ -28,10 +28,18 @@ class QuestionSegmentationTests(unittest.TestCase):
         exercise heuristics and confirms the known 3/8 question-number sequence
         remains stable while all source questions are still present.
         """
-        from evaluation.corpus import CORPUS
-
-        case = next(item for item in CORPUS if item["id"] == "duplicate-question-number-safety-net")
-        blocks = split_question_sources(case["ocr_markdown"])
+        source = (
+            "3. （3分）计算 $3 x ^ { 2 } - x ^ { 2 }$ 的结果是（ )A. 2 B. $2 { \\tt x } ^ { 2 }$ C. 2x D. $4 \\mathsf { x } ^ { 2 }$\n\n"
+            "4.（3分）五名女生的体重（单位：kg）分别为：37、40、38、42、42，这组数\n据的众数和中位数分别是（）\nA. 2、40 B. 42、38 C. 40、42 D. 42、40\n\n"
+            "5. （3分）计算（a-2）（a+3）的结果是（）A. ${ \\mathsf { a } } ^ { 2 } - 6$ B. $\\mathsf { a } ^ { 2 } { + } \\mathsf { a } - 6$\n\n"
+            "6. （3分）点 A（2，-5）关于x轴对称的点的坐标是（）A. (2, 5) B. (- 2, 5) C. ( - 2, - 5) D. ( - 5, 2)\n\n"
+            "7.（3分）一个几何体由若干个相同的正方体组成，其主视图和俯视图如图所示，则这个几何体中正方体的个数最多是（）\n\nA. 3 B. 4 C. 5 D. 6\n\n"
+            "8.（3分）一个不透明的袋中有四张完全相同的卡片，把它们分别标上数字1、2、\n\n"
+            "3、4. 随机抽取一张卡片，然后放回，再随机抽取一张卡片，则两次抽取的卡片上数字之积为偶数的概率是（）\n"
+            "A. $\\textstyle { \\frac { 1 } { 4 } }$ B. $\\textstyle { \\frac { 1 } { 2 } }$ C. $\\frac { 3 } { 4 }$ D. $\\frac { 5 } { 6 }$\n\n"
+            "9. （3分）将正整数1至2018按一定规律排列如下表：\n"
+        )
+        blocks = split_question_sources(source)
         numbers = [number for number, _, _ in blocks]
         self.assertEqual(numbers, ["3", "4", "5", "6", "7", "8", "9"])
         self.assertEqual([number for number in numbers if number in {"3", "8"}], ["3", "8"])

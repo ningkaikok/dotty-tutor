@@ -50,7 +50,6 @@ class ChapterStore(DatabaseStore):
         together so an expired attempt or concurrently replaced OCR snapshot cannot
         commit a chapter after the request has moved on.
         """
-        self._ensure_initialized()
         now = time.time()
         with self.atomic() as connection:
             if execution_context is not None:
@@ -119,7 +118,6 @@ class ChapterStore(DatabaseStore):
             ))
 
     def load_chapter(self, chapter_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.read_connection() as connection:
             row = connection.execute(
                 select(chapter_records.c.chapter_json, chapter_records.c.record_version).where(chapter_records.c.chapter_id == chapter_id)
@@ -131,7 +129,6 @@ class ChapterStore(DatabaseStore):
         return chapter
 
     def list_chapters(self) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.read_connection() as connection:
             rows = connection.execute(select(chapter_records.c.chapter_json).order_by(
                 chapter_records.c.updated_at.desc()
@@ -139,7 +136,6 @@ class ChapterStore(DatabaseStore):
         return [decode_json(row) for row in rows]
 
     def save_chapter(self, chapter: dict[str, Any]) -> dict[str, Any]:
-        self._ensure_initialized()
         with self.atomic() as connection:
             row = connection.execute(
                 select(chapter_records.c.record_version).where(
@@ -161,7 +157,6 @@ class ChapterStore(DatabaseStore):
         return chapter
 
     def get_chapter_attempt(self, attempt_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.read_connection() as connection:
             row = connection.execute(select(chapter_english_attempts).where(
                 chapter_english_attempts.c.attempt_id == attempt_id
@@ -185,7 +180,6 @@ class ChapterStore(DatabaseStore):
         return attempt if attempt and attempt.get("subject") == "english" else None
 
     def review_chapter_english_attempt(self, attempt_id: str, reviewer: str, decision: str, note: str) -> dict[str, Any]:
-        self._ensure_initialized()
         import uuid
         with self.atomic() as connection:
             exists = connection.execute(select(chapter_english_attempts.c.attempt_id).where(
@@ -200,7 +194,6 @@ class ChapterStore(DatabaseStore):
         return self.get_chapter_english_attempt(attempt_id) or {}
 
     def save_chapter_attempt(self, attempt: dict[str, Any]) -> dict[str, Any]:
-        self._ensure_initialized()
         with self.atomic() as connection:
             statement = postgresql_insert(chapter_english_attempts).values(
                 attempt_id=attempt["attemptId"], subject=attempt["subject"], publication_id=attempt["publicationId"],

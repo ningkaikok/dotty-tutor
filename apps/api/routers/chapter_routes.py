@@ -30,13 +30,7 @@ from domain.contracts.courseware import CoursewareSourcePreparationRequest
 def build_chapter_router(service: Any, *, source_preparation_service: Any | None = None) -> APIRouter:
     router = APIRouter(prefix="/api/chapters", tags=["chapters"])
 
-    def call(fn, *args, **kwargs):
-        try:
-            return fn(*args, **kwargs)
-        except LookupError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+    from routers._common import http_call as call
 
     @router.post("", response_model=ChapterResponse, status_code=201)
     def create_chapter(request: ChapterCreate) -> dict[str, Any]:

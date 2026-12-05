@@ -95,7 +95,6 @@ class ReviewStore:
         Omitting policy metadata resolves to the legacy profile, preserving the
         existing 1/3/7-day API and historical rows.
         """
-        self._ensure_initialized()
         anchor = base_time or time.time()
         policy = resolve_policy(objective_type, gate_mode, policy_version)
         schedule_version = policy.policy_version
@@ -274,7 +273,6 @@ class ReviewStore:
         return self._serialize(row) if row else None
 
     def get(self, task_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(review_tasks).where(review_tasks.c.task_id == task_id)
@@ -282,7 +280,6 @@ class ReviewStore:
         return self._serialize(row) if row else None
 
     def list_for_learner(self, learner_id: str) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(review_tasks)
@@ -292,7 +289,6 @@ class ReviewStore:
         return [self._serialize(row) for row in rows]
 
     def list_for_mistake(self, mistake_id: str) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(review_tasks)
@@ -308,7 +304,6 @@ class ReviewStore:
         question_payload: dict[str, Any],
         model_run: dict[str, Any],
     ) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             result = connection.execute(
                 review_tasks.update()
@@ -408,7 +403,6 @@ class ReviewStore:
         feedback: str,
         evaluation_evidence: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        self._ensure_initialized()
         evidence = evaluation_evidence or {}
         with self.engine.begin() as connection:
             result = connection.execute(
@@ -446,7 +440,6 @@ class ReviewStore:
         timed out after completion or for rows written by the old two-step
         implementation; it never overwrites an existing assessment.
         """
-        self._ensure_initialized()
         evidence = evaluation_evidence or {}
         now = time.time()
         with self.engine.begin() as connection:

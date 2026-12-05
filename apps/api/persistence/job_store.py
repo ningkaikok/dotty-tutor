@@ -76,7 +76,6 @@ class JobStore(DatabaseStore):
             raise ValueError("job_type 不能为空")
         if max_attempts < 1:
             raise ValueError("max_attempts 必须大于 0")
-        self._ensure_initialized()
         timestamp = time.time() if now is None else now
         values = {
             "job_id": job_id or uuid.uuid4().hex,
@@ -150,7 +149,6 @@ class JobStore(DatabaseStore):
         return self._row_to_job(existing)
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(background_jobs).where(background_jobs.c.job_id == job_id)
@@ -164,7 +162,6 @@ class JobStore(DatabaseStore):
     ) -> dict[str, Any] | None:
         if not idempotency_key:
             return None
-        self._ensure_initialized()
         if connection is not None:
             query = select(background_jobs).where(background_jobs.c.idempotency_key == idempotency_key)
             if lock:
@@ -183,7 +180,6 @@ class JobStore(DatabaseStore):
 
     def latest_for_payload(self, job_type: str, key: str, value: str) -> dict[str, Any] | None:
         """Recover one domain's latest task without scanning or exposing other jobs."""
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(select(background_jobs).where(
                 background_jobs.c.job_type == job_type,
@@ -197,7 +193,6 @@ class JobStore(DatabaseStore):
         """按创建时间倒序读取任务，供 CLI 和后续状态查询复用。"""
         if status is not None and status not in JOB_STATUSES:
             raise ValueError(f"未知任务状态：{status}")
-        self._ensure_initialized()
         query = select(background_jobs).order_by(background_jobs.c.created_at.desc()).limit(min(limit, 200))
         if status:
             query = query.where(background_jobs.c.status == status)
@@ -216,7 +211,6 @@ class JobStore(DatabaseStore):
         Worker 崩溃也算一次失败：仍有预算的任务回到队列，已耗尽预算的任务进入
         failed，避免一个确定性崩溃任务无限循环占用队列。
         """
-        self._ensure_initialized()
         timestamp = time.time() if now is None else now
         with self.engine.begin() as connection:
             cancelled = connection.execute(
@@ -289,7 +283,6 @@ class JobStore(DatabaseStore):
             raise ValueError("worker_id 不能为空")
         if lease_seconds <= 0:
             raise ValueError("lease_seconds 必须大于 0")
-        self._ensure_initialized()
         timestamp = time.time() if now is None else now
         with self.engine.begin() as connection:
             eligible = or_(
@@ -331,7 +324,6 @@ class JobStore(DatabaseStore):
             return self._row_to_job(claimed) if claimed else None
 
     def is_cancel_requested(self, job_id: str) -> bool:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             value = connection.scalar(
                 select(background_jobs.c.cancel_requested).where(background_jobs.c.job_id == job_id)
@@ -348,7 +340,6 @@ class JobStore(DatabaseStore):
     ) -> bool:
         """Fence a claimed execution by owner, attempt, live lease, and cancellation."""
         timestamp = time.time() if now is None else now
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             value = connection.scalar(
                 select(background_jobs.c.job_id).where(
@@ -373,7 +364,6 @@ class JobStore(DatabaseStore):
     ) -> bool:
         """续租仍由指定 Worker 持有的任务；过期后不复活旧执行者。"""
         timestamp = time.time() if now is None else now
-        self._ensure_initialized()
         conditions = [
             background_jobs.c.job_id == job_id,
             background_jobs.c.status == "running",
@@ -392,7 +382,6 @@ class JobStore(DatabaseStore):
 
     def request_cancel(self, job_id: str, *, now: float | None = None, connection: Connection | None = None) -> dict[str, Any] | None:
         """排队任务立即取消，运行任务设置标记并由 handler 在安全点退出。"""
-        self._ensure_initialized()
         timestamp = time.time() if now is None else now
         if connection is None:
             with self.engine.begin() as active:
@@ -426,7 +415,6 @@ class JobStore(DatabaseStore):
         ``attemptCount`` 是审计事实，不能归零；人工重试通过增加 ``maxAttempts``
         表达新的执行授权。上一次结构化错误保留到成功或下一次失败，便于排障。
         """
-        self._ensure_initialized()
         timestamp = time.time() if now is None else now
         with self.engine.begin() as connection:
             preview = connection.execute(select(
@@ -474,7 +462,6 @@ class JobStore(DatabaseStore):
         now: float | None = None,
     ) -> dict[str, Any] | None:
         """更新任务展示进度；worker_id 存在时只允许租约持有者写入。"""
-        self._ensure_initialized()
         timestamp = time.time() if now is None else now
         conditions = [background_jobs.c.job_id == job_id]
         if worker_id:
@@ -503,7 +490,6 @@ class JobStore(DatabaseStore):
         now: float | None = None,
     ) -> dict[str, Any]:
         """由当前租约 Worker 将运行任务收敛为 cancelled。"""
-        self._ensure_initialized()
         timestamp = time.time() if now is None else now
         conditions = [
             background_jobs.c.job_id == job_id,
@@ -537,7 +523,6 @@ class JobStore(DatabaseStore):
         now: float | None = None,
     ) -> dict[str, Any]:
         """由租约持有者完成任务；取消请求优先于成功结果。"""
-        self._ensure_initialized()
         timestamp = time.time() if now is None else now
         conditions = [
             background_jobs.c.job_id == job_id,
@@ -575,7 +560,6 @@ class JobStore(DatabaseStore):
         now: float | None = None,
     ) -> dict[str, Any]:
         """记录结构化错误；可重试且未达上限时回到 queued，否则 failed。"""
-        self._ensure_initialized()
         timestamp = time.time() if now is None else now
         with self.engine.begin() as connection:
             conditions = [

@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Any
+from typing import Any, Sequence
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
-    Engine,
     Float,
     ForeignKey,
     ForeignKeyConstraint,
@@ -24,9 +23,10 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import Connection
 
 from persistence.base import DatabaseStore
-from persistence.database import decode_json
+from persistence.database import row_to_camel
 from persistence.schema import json_document
 
 quality_review_runs_metadata = MetaData()
@@ -110,11 +110,7 @@ quality_review_run_results = Table(
     Column("error_json", json_document, nullable=True),
     Column("started_at", Float, nullable=True),
     Column("completed_at", Float, nullable=True),
-    ForeignKeyConstraint(
-        ["run_id", "case_id"],
-        ["quality_review_run_cases.run_id", "quality_review_run_cases.case_id"],
-        ondelete="CASCADE",
-    ),
+    ForeignKeyConstraint(["run_id", "case_id"], ["quality_review_run_cases.run_id", "quality_review_run_cases.case_id"], ondelete="CASCADE"),
     UniqueConstraint("run_id", "case_id", "arm", name="uq_quality_review_run_result_arm"),
     CheckConstraint("arm IN ('A', 'B')", name="ck_quality_review_run_result_arm"),
     CheckConstraint("status IN ('pending', 'running', 'succeeded', 'failed', 'cancelled')", name="ck_quality_review_run_result_status"),
@@ -140,11 +136,7 @@ quality_review_run_ratings = Table(
     Column("preferred", String(16), nullable=False),
     Column("rationale", Text, nullable=False),
     Column("created_at", Float, nullable=False),
-    ForeignKeyConstraint(
-        ["run_id", "case_id"],
-        ["quality_review_run_cases.run_id", "quality_review_run_cases.case_id"],
-        ondelete="CASCADE",
-    ),
+    ForeignKeyConstraint(["run_id", "case_id"], ["quality_review_run_cases.run_id", "quality_review_run_cases.case_id"], ondelete="CASCADE"),
     UniqueConstraint("run_id", "case_id", "actor_id", name="uq_quality_review_run_rating_actor"),
     CheckConstraint("preferred IN ('A', 'B', 'tie', 'neither')", name="ck_quality_review_run_rating_preference"),
 )
@@ -154,27 +146,27 @@ Index("ix_quality_review_run_ratings_actor", quality_review_run_ratings.c.run_id
 class QualityReviewRunsStore(DatabaseStore):
     """Persist frozen case runs, arm results and server-attributed user ratings."""
 
-    def __init__(
-        self,
-        database_url: str | None = None,
-        *,
-        engine: Engine | None = None,
-    ) -> None:
-        inherited_url = (
-            engine.url.render_as_string(hide_password=False) if engine is not None else None
-        )
-        super().__init__(database_url=database_url or inherited_url)
-        if engine is not None:
-            self.engine.dispose()
-            self.engine = engine
-            self.database_url = str(engine.url)
-            self._owns_engine = False
-        else:
-            self._owns_engine = True
+    @staticmethod
+    def _clear_active_run(connection: Connection, run_id: str | None = None) -> None:
+        stmt = quality_review_run_control.update().where(quality_review_run_control.c.control_id == "active")
+        if run_id is not None:
+            stmt = stmt.where(quality_review_run_control.c.active_run_id == run_id)
+        connection.execute(stmt.values(active_run_id=None))
 
-    def close(self) -> None:
-        if self._owns_engine:
-            super().close()
+    @staticmethod
+    def _close_unfinished_results(
+        connection: Connection,
+        run_id: str,
+        *,
+        status: str,
+        error: dict[str, Any],
+        completed_at: float,
+        from_statuses: Sequence[str] = ("pending", "running"),
+    ) -> None:
+        connection.execute(quality_review_run_results.update().where(
+            quality_review_run_results.c.run_id == run_id,
+            quality_review_run_results.c.status.in_(from_statuses),
+        ).values(status=status, error_json=error, completed_at=completed_at))
 
     def get_active_run_id(self) -> str | None:
         with self.read_connection() as connection:
@@ -190,18 +182,12 @@ class QualityReviewRunsStore(DatabaseStore):
         expected_active_run_id: str | None,
         previous_job_terminal: bool,
     ) -> dict[str, Any]:
-        """Insert a run and frozen case/arm assignments under a singleton queue lock."""
         with self.atomic() as connection:
-            # Test databases and older installations can have the registered table
-            # without the seed row; initialize it idempotently before taking the lock.
             connection.execute(pg_insert(quality_review_run_control).values(
-                control_id="active",
-                active_run_id=None,
+                control_id="active", active_run_id=None,
             ).on_conflict_do_nothing(index_elements=[quality_review_run_control.c.control_id]))
             control = connection.execute(
-                select(quality_review_run_control)
-                .where(quality_review_run_control.c.control_id == "active")
-                .with_for_update()
+                select(quality_review_run_control).where(quality_review_run_control.c.control_id == "active").with_for_update()
             ).mappings().first()
             if control is None:
                 raise RuntimeError("质量运行控制行未初始化")
@@ -213,229 +199,124 @@ class QualityReviewRunsStore(DatabaseStore):
                     select(quality_review_runs).where(quality_review_runs.c.run_id == active_run_id)
                 ).mappings().first()
                 if active and active["status"] in {"queued", "running"}:
-                    connection.execute(
-                        quality_review_runs.update().where(quality_review_runs.c.run_id == active_run_id).values(
-                            status="failed",
-                            completed_at=run["createdAt"],
-                            error_json={"type": "WorkerInterrupted", "message": "前一次共享任务未完成"},
-                        )
-                    )
-                    connection.execute(quality_review_run_results.update().where(
-                        quality_review_run_results.c.run_id == active_run_id,
-                        quality_review_run_results.c.status.in_(["pending", "running"]),
+                    connection.execute(quality_review_runs.update().where(
+                        quality_review_runs.c.run_id == active_run_id,
                     ).values(
-                        status="failed",
-                        error_json={"type": "WorkerInterrupted", "message": "共享 Worker 未完成的样本不计入比较"},
-                        completed_at=run["createdAt"],
+                        status="failed", completed_at=run["createdAt"],
+                        error_json={"type": "WorkerInterrupted", "message": "前一次共享任务未完成"},
                     ))
-                connection.execute(
-                    quality_review_run_control.update()
-                    .where(quality_review_run_control.c.control_id == "active")
-                    .values(active_run_id=None)
-                )
-            connection.execute(quality_review_runs.insert().values(**self._run_values(run)))
-            connection.execute(
-                quality_review_run_control.update()
-                .where(quality_review_run_control.c.control_id == "active")
-                .values(active_run_id=run["runId"])
-            )
+                    self._close_unfinished_results(
+                        connection, active_run_id, status="failed", completed_at=run["createdAt"],
+                        error={"type": "WorkerInterrupted", "message": "共享 Worker 未完成的样本不计入比较"},
+                    )
+                self._clear_active_run(connection)
+            connection.execute(quality_review_runs.insert().values(
+                run_id=run["runId"], created_by=run["createdBy"], created_by_kind=run["createdByKind"],
+                creator_identity_verified=run["creatorIdentityVerified"], task_instruction=run["taskInstruction"],
+                baseline_provider=run["baseline"]["provider"], baseline_model=run["baseline"]["model"],
+                candidate_provider=run["candidate"]["provider"], candidate_model=run["candidate"]["model"],
+                per_call_timeout_seconds=run["perCallTimeoutSeconds"], total_budget_seconds=run["totalBudgetSeconds"],
+                max_output_tokens=run["maxOutputTokens"], status="queued", cancel_requested=False,
+                created_at=run["createdAt"], started_at=None, completed_at=None,
+                deadline_at=run["deadlineAt"], error_json=None,
+            ))
+            connection.execute(quality_review_run_control.update().where(
+                quality_review_run_control.c.control_id == "active",
+            ).values(active_run_id=run["runId"]))
             for item in cases:
                 connection.execute(quality_review_run_cases.insert().values(**item["caseValues"]))
                 for arm in ("A", "B"):
                     connection.execute(quality_review_run_results.insert().values(
-                        result_id=uuid.uuid4().hex,
-                        run_id=run["runId"],
-                        case_id=item["caseId"],
-                        arm=arm,
-                        status="pending",
-                        requested_provider=item[f"{arm.lower()}Provider"],
-                        requested_model=item[f"{arm.lower()}Model"],
-                        cost=None,
+                        result_id=uuid.uuid4().hex, run_id=run["runId"], case_id=item["caseId"], arm=arm,
+                        status="pending", requested_provider=item[f"{arm.lower()}Provider"],
+                        requested_model=item[f"{arm.lower()}Model"], cost=None,
                     ))
         return self.get_run(run["runId"])  # type: ignore[return-value]
-
-    @staticmethod
-    def _run_values(run: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "run_id": run["runId"],
-            "created_by": run["createdBy"],
-            "created_by_kind": run["createdByKind"],
-            "creator_identity_verified": run["creatorIdentityVerified"],
-            "task_instruction": run["taskInstruction"],
-            "baseline_provider": run["baseline"]["provider"],
-            "baseline_model": run["baseline"]["model"],
-            "candidate_provider": run["candidate"]["provider"],
-            "candidate_model": run["candidate"]["model"],
-            "per_call_timeout_seconds": run["perCallTimeoutSeconds"],
-            "total_budget_seconds": run["totalBudgetSeconds"],
-            "max_output_tokens": run["maxOutputTokens"],
-            "status": "queued",
-            "cancel_requested": False,
-            "created_at": run["createdAt"],
-            "started_at": None,
-            "completed_at": None,
-            "deadline_at": run["deadlineAt"],
-            "error_json": None,
-        }
 
     def start_run(self, run_id: str, *, now: float | None = None) -> bool:
         timestamp = time.time() if now is None else now
         with self.atomic() as connection:
-            changed = connection.execute(
-                quality_review_runs.update()
-                .where(
-                    quality_review_runs.c.run_id == run_id,
-                    quality_review_runs.c.status == "queued",
-                    quality_review_runs.c.cancel_requested.is_(False),
-                    quality_review_runs.c.deadline_at > timestamp,
-                )
-                .values(status="running", started_at=timestamp)
-            )
+            changed = connection.execute(quality_review_runs.update().where(
+                quality_review_runs.c.run_id == run_id,
+                quality_review_runs.c.status == "queued",
+                quality_review_runs.c.cancel_requested.is_(False),
+                quality_review_runs.c.deadline_at > timestamp,
+            ).values(status="running", started_at=timestamp))
             return bool(changed.rowcount)
 
     def fail_queued_run(
-        self,
-        run_id: str,
-        *,
-        error: dict[str, Any],
-        status: str = "failed",
-        now: float | None = None,
+        self, run_id: str, *, error: dict[str, Any], status: str = "failed", now: float | None = None,
     ) -> bool:
-        """Close an enqueued business run if its shared Job could not start."""
         if status not in {"failed", "cancelled"}:
             raise ValueError("queued runs can only fail or cancel")
         timestamp = time.time() if now is None else now
         with self.atomic() as connection:
-            changed = connection.execute(
-                quality_review_runs.update()
-                .where(
-                    quality_review_runs.c.run_id == run_id,
-                    quality_review_runs.c.status == "queued",
-                )
-                .values(
-                    status=status,
-                    cancel_requested=status == "cancelled",
-                    completed_at=timestamp,
-                    error_json=error,
-                )
-            )
+            changed = connection.execute(quality_review_runs.update().where(
+                quality_review_runs.c.run_id == run_id, quality_review_runs.c.status == "queued",
+            ).values(status=status, cancel_requested=status == "cancelled", completed_at=timestamp, error_json=error))
             if not changed.rowcount:
                 return False
-            connection.execute(
-                quality_review_run_results.update()
-                .where(
-                    quality_review_run_results.c.run_id == run_id,
-                    quality_review_run_results.c.status == "pending",
-                )
-                .values(
-                    status=status,
-                    error_json=error,
-                    completed_at=timestamp,
-                )
-            )
-            connection.execute(
-                quality_review_run_control.update()
-                .where(
-                    quality_review_run_control.c.control_id == "active",
-                    quality_review_run_control.c.active_run_id == run_id,
-                )
-                .values(active_run_id=None)
-            )
+            self._close_unfinished_results(connection, run_id, status=status, error=error, completed_at=timestamp, from_statuses=("pending",))
+            self._clear_active_run(connection, run_id)
             return True
 
-    def mark_arm_running(
-        self, run_id: str, case_id: str, arm: str, *, now: float | None = None
-    ) -> bool:
+    def mark_arm_running(self, run_id: str, case_id: str, arm: str, *, now: float | None = None) -> bool:
         timestamp = time.time() if now is None else now
         with self.atomic() as connection:
-            owned = connection.execute(select(quality_review_runs.c.run_id).where(
+            if connection.execute(select(quality_review_runs.c.run_id).where(
                 quality_review_runs.c.run_id == run_id,
                 quality_review_runs.c.status == "running",
                 quality_review_runs.c.cancel_requested.is_(False),
-            )).first()
-            if owned is None:
+            )).first() is None:
                 return False
-            changed = connection.execute(
-                quality_review_run_results.update()
-                .where(
-                    quality_review_run_results.c.run_id == run_id,
-                    quality_review_run_results.c.case_id == case_id,
-                    quality_review_run_results.c.arm == arm,
-                    quality_review_run_results.c.status == "pending",
-                )
-                .values(status="running", started_at=timestamp)
-            )
+            changed = connection.execute(quality_review_run_results.update().where(
+                quality_review_run_results.c.run_id == run_id,
+                quality_review_run_results.c.case_id == case_id,
+                quality_review_run_results.c.arm == arm,
+                quality_review_run_results.c.status == "pending",
+            ).values(status="running", started_at=timestamp))
             return bool(changed.rowcount)
 
     def save_arm_result(
-        self,
-        run_id: str,
-        case_id: str,
-        arm: str,
-        result: dict[str, Any],
-        *,
-        now: float | None = None,
+        self, run_id: str, case_id: str, arm: str, result: dict[str, Any], *, now: float | None = None,
     ) -> bool:
         timestamp = time.time() if now is None else now
         with self.atomic() as connection:
-            owned = connection.execute(select(quality_review_runs.c.run_id).where(
-                quality_review_runs.c.run_id == run_id,
-                quality_review_runs.c.status == "running",
-            )).first()
-            if owned is None:
+            if connection.execute(select(quality_review_runs.c.run_id).where(
+                quality_review_runs.c.run_id == run_id, quality_review_runs.c.status == "running",
+            )).first() is None:
                 return False
-            changed = connection.execute(
-                quality_review_run_results.update()
-                .where(
-                    quality_review_run_results.c.run_id == run_id,
-                    quality_review_run_results.c.case_id == case_id,
-                    quality_review_run_results.c.arm == arm,
-                    quality_review_run_results.c.status.in_(["running", "pending"]),
-                )
-                .values(**self._result_values(result, timestamp))
-            )
+            changed = connection.execute(quality_review_run_results.update().where(
+                quality_review_run_results.c.run_id == run_id,
+                quality_review_run_results.c.case_id == case_id,
+                quality_review_run_results.c.arm == arm,
+                quality_review_run_results.c.status.in_(["running", "pending"]),
+            ).values(
+                status=result["status"], actual_provider=result.get("actualProvider"),
+                actual_model=result.get("actualModel"), output_json=result.get("output"),
+                duration_ms=result.get("durationMs"), prompt_tokens=result.get("promptTokens"),
+                output_tokens=result.get("outputTokens"), cost=None,
+                error_json=result.get("error"), completed_at=timestamp,
+            ))
             return bool(changed.rowcount)
-
-    @staticmethod
-    def _result_values(result: dict[str, Any], timestamp: float) -> dict[str, Any]:
-        return {
-            "status": result["status"],
-            "actual_provider": result.get("actualProvider"),
-            "actual_model": result.get("actualModel"),
-            "output_json": result.get("output"),
-            "duration_ms": result.get("durationMs"),
-            "prompt_tokens": result.get("promptTokens"),
-            "output_tokens": result.get("outputTokens"),
-            "cost": None,
-            "error_json": result.get("error"),
-            "completed_at": timestamp,
-        }
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self.read_connection() as connection:
-            run = connection.execute(select(quality_review_runs).where(
-                quality_review_runs.c.run_id == run_id
-            )).mappings().first()
+            run = connection.execute(select(quality_review_runs).where(quality_review_runs.c.run_id == run_id)).mappings().first()
             if run is None:
                 return None
             cases = connection.execute(select(quality_review_run_cases).where(
-                quality_review_run_cases.c.run_id == run_id
+                quality_review_run_cases.c.run_id == run_id,
             ).order_by(quality_review_run_cases.c.ordinal)).mappings().all()
             results = connection.execute(select(quality_review_run_results).where(
-                quality_review_run_results.c.run_id == run_id
+                quality_review_run_results.c.run_id == run_id,
             ).order_by(quality_review_run_results.c.case_id, quality_review_run_results.c.arm)).mappings().all()
-        results_by_case: dict[str, dict[str, dict[str, Any]]] = {}
+        by_case: dict[str, dict[str, dict[str, Any]]] = {}
         for row in results:
-            results_by_case.setdefault(row["case_id"], {})[row["arm"]] = self._result_summary(row)
+            by_case.setdefault(row["case_id"], {})[row["arm"]] = self._result_summary(row)
         return {
             **self._run_summary(run),
-            "cases": [
-                {
-                    **self._case_summary(row),
-                    "arms": results_by_case.get(row["case_id"], {}),
-                }
-                for row in cases
-            ],
+            "cases": [{**self._case_summary(row), "arms": by_case.get(row["case_id"], {})} for row in cases],
         }
 
     def list_runs(self, *, created_by: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
@@ -450,7 +331,7 @@ class QualityReviewRunsStore(DatabaseStore):
         timestamp = time.time() if now is None else now
         with self.atomic() as connection:
             run = connection.execute(select(quality_review_runs).where(
-                quality_review_runs.c.run_id == run_id
+                quality_review_runs.c.run_id == run_id,
             ).with_for_update()).mappings().first()
             if run is None:
                 raise LookupError("模型运行不存在")
@@ -458,112 +339,76 @@ class QualityReviewRunsStore(DatabaseStore):
                 return False
             if run["status"] == "queued":
                 connection.execute(quality_review_runs.update().where(
-                    quality_review_runs.c.run_id == run_id
+                    quality_review_runs.c.run_id == run_id,
                 ).values(status="cancelled", cancel_requested=True, completed_at=timestamp))
-                connection.execute(quality_review_run_results.update().where(
-                    quality_review_run_results.c.run_id == run_id,
-                    quality_review_run_results.c.status == "pending",
-                ).values(
-                    status="cancelled",
-                    error_json={"type": "UserCancelled", "message": "用户在模型运行开始前取消"},
-                    completed_at=timestamp,
-                ))
-                connection.execute(quality_review_run_control.update().where(
-                    quality_review_run_control.c.control_id == "active",
-                    quality_review_run_control.c.active_run_id == run_id,
-                ).values(active_run_id=None))
+                self._close_unfinished_results(
+                    connection, run_id, status="cancelled", completed_at=timestamp, from_statuses=("pending",),
+                    error={"type": "UserCancelled", "message": "用户在模型运行开始前取消"},
+                )
+                self._clear_active_run(connection, run_id)
             else:
-                # Keep the singleton slot until the in-flight provider request reaches its
-                # real transport timeout. Releasing it here would allow overlapping work.
                 connection.execute(quality_review_runs.update().where(
-                    quality_review_runs.c.run_id == run_id
+                    quality_review_runs.c.run_id == run_id,
                 ).values(cancel_requested=True))
             return True
 
     def finish_run(
-        self,
-        run_id: str,
-        *,
-        status: str,
-        error: dict[str, Any] | None = None,
-        now: float | None = None,
+        self, run_id: str, *, status: str, error: dict[str, Any] | None = None, now: float | None = None,
     ) -> bool:
         if status not in {"completed", "failed", "cancelled"}:
             raise ValueError("invalid terminal run status")
         timestamp = time.time() if now is None else now
         with self.atomic() as connection:
             run = connection.execute(select(quality_review_runs).where(
-                quality_review_runs.c.run_id == run_id,
-                quality_review_runs.c.status == "running",
+                quality_review_runs.c.run_id == run_id, quality_review_runs.c.status == "running",
             ).with_for_update()).mappings().first()
             if run is None:
                 return False
             final_status = "cancelled" if run["cancel_requested"] else status
             connection.execute(quality_review_runs.update().where(
-                quality_review_runs.c.run_id == run_id,
-                quality_review_runs.c.status == "running",
+                quality_review_runs.c.run_id == run_id, quality_review_runs.c.status == "running",
             ).values(status=final_status, completed_at=timestamp, error_json=error))
-            if final_status == "cancelled":
-                connection.execute(quality_review_run_results.update().where(
-                    quality_review_run_results.c.run_id == run_id,
-                    quality_review_run_results.c.status.in_(["pending", "running"]),
-                ).values(
-                    status="cancelled",
-                    error_json={"type": "UserCancelled", "message": "用户取消后未开始的样本不计入比较"},
-                    completed_at=timestamp,
-                ))
-            elif final_status == "failed":
-                connection.execute(quality_review_run_results.update().where(
-                    quality_review_run_results.c.run_id == run_id,
-                    quality_review_run_results.c.status.in_(["pending", "running"]),
-                ).values(
-                    status="failed",
-                    error_json={"type": "WorkerFailed", "message": "未完成样本不参与评分或排名"},
-                    completed_at=timestamp,
-                ))
-            connection.execute(quality_review_run_control.update().where(
-                quality_review_run_control.c.control_id == "active",
-                quality_review_run_control.c.active_run_id == run_id,
-            ).values(active_run_id=None))
+            terminal_errors = {
+                "cancelled": {"type": "UserCancelled", "message": "用户取消后未开始的样本不计入比较"},
+                "failed": {"type": "WorkerFailed", "message": "未完成样本不参与评分或排名"},
+            }
+            if final_status in terminal_errors:
+                self._close_unfinished_results(
+                    connection, run_id, status=final_status, completed_at=timestamp, error=terminal_errors[final_status],
+                )
+            self._clear_active_run(connection, run_id)
             return True
 
     def add_rating(self, rating: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
         timestamp = time.time() if now is None else now
         with self.atomic() as connection:
             run = connection.execute(select(quality_review_runs).where(
-                quality_review_runs.c.run_id == rating["runId"]
+                quality_review_runs.c.run_id == rating["runId"],
             ).with_for_update()).mappings().first()
             if run is None:
                 raise LookupError("模型运行不存在")
             if run["status"] != "completed":
                 raise ValueError("仅完成的模型运行可以评分")
-            case = connection.execute(select(quality_review_run_cases).where(
+            if connection.execute(select(quality_review_run_cases.c.case_id).where(
                 quality_review_run_cases.c.run_id == rating["runId"],
                 quality_review_run_cases.c.case_id == rating["caseId"],
-            )).mappings().first()
-            if case is None:
+            )).first() is None:
                 raise LookupError("该案例不属于模型运行")
             completed_arms = connection.execute(select(quality_review_run_results.c.arm).where(
                 quality_review_run_results.c.run_id == rating["runId"],
                 quality_review_run_results.c.case_id == rating["caseId"],
                 quality_review_run_results.c.status == "succeeded",
-            )).all()
-            if {item[0] for item in completed_arms} != {"A", "B"}:
+            )).scalars().all()
+            if set(completed_arms) != {"A", "B"}:
                 raise ValueError("模型运行失败或取消的样本不能评分或排名")
             rating_id = uuid.uuid4().hex
+            actor = rating["actor"]
             connection.execute(quality_review_run_ratings.insert().values(
-                rating_id=rating_id,
-                run_id=rating["runId"],
-                case_id=rating["caseId"],
-                actor_id=rating["actor"]["actorId"],
-                actor_kind=rating["actor"]["actorKind"],
-                identity_verified=rating["actor"]["identityVerified"],
-                display_name=rating["actor"]["displayName"],
-                a_pass=rating["aPass"],
-                b_pass=rating["bPass"],
-                preferred=rating["preferred"],
-                rationale=rating["rationale"],
-                created_at=timestamp,
+                rating_id=rating_id, run_id=rating["runId"], case_id=rating["caseId"],
+                actor_id=actor["actorId"], actor_kind=actor["actorKind"],
+                identity_verified=actor["identityVerified"], display_name=actor["displayName"],
+                a_pass=rating["aPass"], b_pass=rating["bPass"], preferred=rating["preferred"],
+                rationale=rating["rationale"], created_at=timestamp,
             ))
         with self.read_connection() as connection:
             row = connection.execute(select(quality_review_run_ratings).where(
@@ -582,75 +427,29 @@ class QualityReviewRunsStore(DatabaseStore):
     @staticmethod
     def _run_summary(row: Any) -> dict[str, Any]:
         return {
-            "runId": row["run_id"],
-            "createdBy": row["created_by"],
-            "createdByKind": row["created_by_kind"],
-            "creatorIdentityVerified": row["creator_identity_verified"],
-            "taskInstruction": row["task_instruction"],
+            **row_to_camel(
+                row, json_cols=("error_json",),
+                omit=("baseline_provider", "baseline_model", "candidate_provider", "candidate_model"),
+            ),
             "baseline": {"provider": row["baseline_provider"], "model": row["baseline_model"]},
             "candidate": {"provider": row["candidate_provider"], "model": row["candidate_model"]},
-            "perCallTimeoutSeconds": row["per_call_timeout_seconds"],
-            "totalBudgetSeconds": row["total_budget_seconds"],
-            "maxOutputTokens": row["max_output_tokens"],
-            "status": row["status"],
-            "cancelRequested": row["cancel_requested"],
-            "createdAt": row["created_at"],
-            "startedAt": row["started_at"],
-            "completedAt": row["completed_at"],
-            "deadlineAt": row["deadline_at"],
-            "error": decode_json(row["error_json"]) if row["error_json"] is not None else None,
         }
 
     @staticmethod
     def _case_summary(row: Any) -> dict[str, Any]:
         return {
-            "caseId": row["case_id"],
-            "ordinal": row["ordinal"],
-            "recordVersion": row["record_version"],
-            "sourceKind": row["source_kind"],
-            "sourceFingerprint": row["source_fingerprint"],
-            "inputFingerprint": row["input_fingerprint"],
-            "outputFingerprint": row["output_fingerprint"],
-            "snapshot": decode_json(row["snapshot_json"]),
+            **row_to_camel(row, json_cols=("snapshot_json",), omit=("run_id", "arm_a_model_slot", "arm_b_model_slot")),
             "armAModelSlot": row["arm_a_model_slot"],
             "armBModelSlot": row["arm_b_model_slot"],
         }
 
     @staticmethod
     def _result_summary(row: Any) -> dict[str, Any]:
-        return {
-            "arm": row["arm"],
-            "status": row["status"],
-            "requestedProvider": row["requested_provider"],
-            "requestedModel": row["requested_model"],
-            "actualProvider": row["actual_provider"],
-            "actualModel": row["actual_model"],
-            "output": decode_json(row["output_json"]) if row["output_json"] is not None else None,
-            "durationMs": row["duration_ms"],
-            "promptTokens": row["prompt_tokens"],
-            "outputTokens": row["output_tokens"],
-            "cost": row["cost"],
-            "error": decode_json(row["error_json"]) if row["error_json"] is not None else None,
-            "startedAt": row["started_at"],
-            "completedAt": row["completed_at"],
-        }
+        return row_to_camel(row, json_cols=("output_json", "error_json"), omit=("result_id", "run_id", "case_id"))
 
     @staticmethod
     def _rating_summary(row: Any) -> dict[str, Any]:
-        return {
-            "ratingId": row["rating_id"],
-            "runId": row["run_id"],
-            "caseId": row["case_id"],
-            "actorId": row["actor_id"],
-            "actorKind": row["actor_kind"],
-            "identityVerified": row["identity_verified"],
-            "displayName": row["display_name"],
-            "aPass": row["a_pass"],
-            "bPass": row["b_pass"],
-            "preferred": row["preferred"],
-            "rationale": row["rationale"],
-            "createdAt": row["created_at"],
-        }
+        return row_to_camel(row)
 
 
 __all__ = [

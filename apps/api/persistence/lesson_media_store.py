@@ -114,7 +114,6 @@ class LessonMediaStore(DatabaseStore):
         }
 
     def create_revision(self, revision: dict[str, Any]) -> dict[str, Any]:
-        self._ensure_initialized()
         values = {
             "media_id": revision["mediaId"],
             "series_id": revision["seriesId"],
@@ -140,7 +139,6 @@ class LessonMediaStore(DatabaseStore):
         return self.get_revision(revision["mediaId"])  # type: ignore[return-value]
 
     def get_revision(self, media_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(select(lesson_media_revisions).where(lesson_media_revisions.c.media_id == media_id)).mappings().first()
         if not row:
@@ -150,7 +148,6 @@ class LessonMediaStore(DatabaseStore):
         return revision
 
     def get_series(self, series_id: str) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(lesson_media_revisions).where(lesson_media_revisions.c.series_id == series_id).order_by(lesson_media_revisions.c.version)
@@ -158,7 +155,6 @@ class LessonMediaStore(DatabaseStore):
         return [self._row_to_revision(row) for row in rows]
 
     def list_for_lesson(self, chapter_id: str, publication_id: str, lesson_id: str) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(lesson_media_revisions).where(
@@ -170,7 +166,6 @@ class LessonMediaStore(DatabaseStore):
         return [self._row_to_revision(row) for row in rows]
 
     def set_rendering(self, media_id: str, *, expected_version: int) -> bool:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             result = connection.execute(
                 update(lesson_media_revisions).where(
@@ -182,7 +177,6 @@ class LessonMediaStore(DatabaseStore):
         return result.rowcount == 1
 
     def complete_render(self, media_id: str, *, expected_version: int, output: dict[str, Any]) -> bool:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             result = connection.execute(
                 update(lesson_media_revisions).where(
@@ -203,7 +197,6 @@ class LessonMediaStore(DatabaseStore):
         return result.rowcount == 1
 
     def fail_render(self, media_id: str, *, expected_version: int) -> bool:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             result = connection.execute(
                 update(lesson_media_revisions).where(
@@ -216,7 +209,6 @@ class LessonMediaStore(DatabaseStore):
 
     def cancel_render(self, media_id: str, *, expected_version: int) -> bool:
         """Stop learner access immediately while the Worker reaches its cancel point."""
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             result = connection.execute(
                 update(lesson_media_revisions).where(
@@ -237,7 +229,6 @@ class LessonMediaStore(DatabaseStore):
 
     def discard_render(self, media_id: str, *, expected_version: int) -> bool:
         """Compensate a cancellation that raced the Worker success commit."""
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             result = connection.execute(
                 update(lesson_media_revisions).where(
@@ -257,7 +248,6 @@ class LessonMediaStore(DatabaseStore):
         return result.rowcount == 1
 
     def add_review(self, review: dict[str, Any]) -> None:
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             connection.execute(lesson_media_reviews.insert().values(
                 review_id=review["reviewId"],
@@ -273,7 +263,6 @@ class LessonMediaStore(DatabaseStore):
 
     def add_review_and_transition(self, review: dict[str, Any], *, expected_status: str, new_status: str) -> bool:
         """Record the human decision and its version-bound state change atomically."""
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             updated = connection.execute(
                 update(lesson_media_revisions).where(
@@ -300,7 +289,6 @@ class LessonMediaStore(DatabaseStore):
 
     def publish_with_audit(self, review: dict[str, Any], *, published_at: float) -> bool:
         """Publish only the approved artifact and append the server-bound actor."""
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             updated = connection.execute(
                 update(lesson_media_revisions).where(
@@ -326,7 +314,6 @@ class LessonMediaStore(DatabaseStore):
         return True
 
     def list_reviews(self, media_id: str) -> list[dict[str, Any]]:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(lesson_media_reviews).where(lesson_media_reviews.c.media_id == media_id).order_by(lesson_media_reviews.c.created_at)
@@ -343,7 +330,6 @@ class LessonMediaStore(DatabaseStore):
         } for row in rows]
 
     def set_review_status(self, media_id: str, *, expected_status: str, new_status: str, published_at: float | None = None) -> bool:
-        self._ensure_initialized()
         values: dict[str, Any] = {"status": new_status}
         if published_at is not None:
             values["published_at"] = published_at

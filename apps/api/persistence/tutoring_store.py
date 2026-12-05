@@ -177,7 +177,6 @@ class TutoringStore:
 
     def create_or_get(self, mistake_id: str, learner_id: str = DEMO_LEARNER_ID) -> dict[str, Any]:
         """Return the one thread allowed for a learner/mistake pair."""
-        self._ensure_initialized()
         existing = self.find_for_mistake(mistake_id, learner_id)
         if existing:
             return existing
@@ -205,7 +204,6 @@ class TutoringStore:
         return self.get(thread_id) or {}
 
     def find_for_mistake(self, mistake_id: str, learner_id: str) -> dict[str, Any] | None:
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(tutor_threads).where(
@@ -217,7 +215,6 @@ class TutoringStore:
 
     def get(self, thread_id: str, *, message_limit: int = 40) -> dict[str, Any] | None:
         """Load thread state and a bounded tail of display messages."""
-        self._ensure_initialized()
         with self.engine.connect() as connection:
             row = connection.execute(
                 select(tutor_threads).where(tutor_threads.c.thread_id == thread_id)
@@ -364,7 +361,6 @@ class TutoringStore:
         再次进入不应恢复一段已经失效的对话，因此显式删除消息和线程；消息表先删
         先删消息再删线程，保持删除顺序与外键约束一致。
         """
-        self._ensure_initialized()
         with self.engine.begin() as connection:
             thread_ids = [
                 row[0]
@@ -440,7 +436,6 @@ class TutoringStore:
         now: float | None = None,
     ) -> dict[str, Any] | None:
         """Persist both sides of a turn and update thread state atomically."""
-        self._ensure_initialized()
         if not self.get(thread_id, message_limit=1):
             return None
         timestamp = time.time() if now is None else now

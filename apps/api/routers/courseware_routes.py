@@ -83,23 +83,7 @@ def build_courseware_router(service: Any, *, media_service: Any | None = None, v
         except (ValueError, RuntimeError) as error:
             raise AppError(str(error), status_code=409, error_code="COURSEWARE_STATE_CONFLICT") from error
 
-    def teacher_actor_id(request: Request) -> str:
-        actor = getattr(request.state, "actor", None)
-        auth_mode = getattr(request.app.state, "auth_mode", "demo")
-        if auth_mode == "protected":
-            if not actor or actor.get("role") != "teacher":
-                raise AppError(
-                    "此操作需要教师会话",
-                    status_code=403,
-                    error_code="TEACHER_SESSION_REQUIRED",
-                )
-            actor_id = actor.get("sessionId")
-            if not actor_id:
-                raise AppError("教师会话身份无效", status_code=401, error_code="INVALID_ACTOR")
-            return str(actor_id)
-        if actor and actor.get("role") == "teacher" and actor.get("sessionId"):
-            return str(actor["sessionId"])
-        return "demo-teacher"
+    from routers._common import teacher_actor_id
 
     @router.get("/chapters/{chapter_id}/courseware-coverage", response_model=CoursewareCoverage)
     def coverage(chapter_id: str, request: Request) -> dict[str, Any]:
