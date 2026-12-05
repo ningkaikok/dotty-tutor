@@ -189,6 +189,8 @@ AI 任务同一来源/记录版本重复入队返回同一任务，单次执行�
 | `POST` | `/api/voice/sessions/{session_id}/transcribe` | 转写最长 60 秒、最多 16 MB 的受支持音频，返回待确认文本和置信诊断 |
 | `POST` | `/api/voice/sessions/{session_id}/confirm-transcript` | 确认具体转写版本，陈旧版本返回 `409` |
 | `POST` | `/api/voice/sessions/{session_id}/responses` | 按 `turnId`、转写版本与 `expectedGeneration` 请求有界追问，重复轮次幂等 |
+| `POST` | `/api/voice/sessions/{session_id}/responses/stream` | 以 SSE（`text/event-stream`）流式返回语音追问分片（`delta` / `done` / `error`），降低首字延迟并保持相同的凭据与版本并发约束 |
+| `GET` | `/api/jobs/{job_id}/events` | 以 SSE（`text/event-stream`）推送后台任务进度（`progress` / `complete` / `error`），支持 `poll_interval_ms` 与 `max_seconds` 有界参数 |
 | `POST` | `/api/voice/sessions/{session_id}/cancel` | 推进响应代际，旧结果不得覆盖，取消不占模型工作槽位 |
 
 原始录音在转写期间临时保存并清理，持久化会话文本与确认记录。

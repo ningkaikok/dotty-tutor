@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Callable
 
 from fastapi import HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 
 from application.errors import AppError
+
+SSE_HEADERS: dict[str, str] = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
+def format_sse(event: str, data: Any) -> str:
+    """Serialize one Server-Sent Event frame with JSON payload."""
+    encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {event}\ndata: {encoded}\n\n"
 
 
 def http_call(

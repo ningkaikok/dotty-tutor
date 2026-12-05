@@ -5,7 +5,15 @@ Semantic Versioning。
 
 ## [Unreleased]
 
-后续改动写入此区域，发布时再整理到具体版本。
+### Added
+
+- 新增后台任务进度 SSE 推送接口 `GET /api/jobs/{job_id}/events` 与语音陪练流式响应接口 `POST /api/voice/sessions/{session_id}/responses/stream`，支持实时推送任务状态变化和模型首字增量输出。
+
+### Changed
+
+- 数学公式渲染增加结果缓存与组件记忆化，显著降低多公式课件和错题页面在交互与轮询刷新时的重渲染卡顿。
+- 优化整本教材进度查询与后台任务列表的数据库访问，合并独立连接池并启用 HTTP GZip 压缩，减少大教材状态轮询和课件加载的延迟与带宽开销。
+- 后台任务 Worker 支持通过 `--concurrency` / `DOTTY_WORKER_CONCURRENCY` 并发消费任务；多页矢量题图渲染改为并行执行，PDF 页数读取优先进程内完成，TTS 运行时复用 HTTP 长连接并缓存服务健康元数据。
 
 ## [0.41.0] - 2026-10-24
 

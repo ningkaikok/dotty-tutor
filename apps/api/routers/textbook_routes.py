@@ -6,17 +6,28 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import tempfile
 import time
 import uuid
+from collections.abc import AsyncIterator
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import (
+    APIRouter,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
+from fastapi.responses import FileResponse, StreamingResponse
 from pypdf import PdfReader
 
 from application.errors import AppError
@@ -63,6 +74,7 @@ from infrastructure.runtime.ocr_runtime import runtime as ocr_runtime
 from observability import log_event
 from persistence.app_store import get_application_store
 from persistence.job_store import JobStore
+from routers._common import SSE_HEADERS, format_sse
 from routers.library_routes import build_library_router
 from textbook_ocr import extract_pdf_text, resolve_ocr_text
 
@@ -88,7 +100,7 @@ processing_service = TextbookProcessingService(
     upload_registry=upload_registry,
     ocr_runtime=ocr_runtime,
 )
-job_store = JobStore(database_url=store.database_url, data_root=store.root)
+job_store = JobStore(engine=store.engine, data_root=store.root)
 textbook_job_registry = build_textbook_registry(processing_service)
 
 pdf_uploads = upload_registry.uploads
@@ -316,6 +328,51 @@ def get_background_job(job_id: str, request: Request) -> dict[str, Any]:
     if not job:
         raise AppError("后台任务不存在", status_code=404, error_code="JOB_NOT_FOUND")
     return _job_response(job, actor=getattr(request.state, "actor", None))
+
+
+@router.get("/api/jobs/{job_id}/events")
+async def stream_background_job_events(
+    job_id: str,
+    request: Request,
+    poll_interval_ms: int = Query(default=300, ge=100, le=2000),
+    max_seconds: int = Query(default=300, ge=5, le=600),
+) -> StreamingResponse:
+    """Stream background job progress via SSE until terminal status or timeout."""
+    initial = job_store.get_job(job_id)
+    if not initial:
+        raise AppError("后台任务不存在", status_code=404, error_code="JOB_NOT_FOUND")
+    actor = getattr(request.state, "actor", None)
+    terminal_statuses = frozenset({"succeeded", "failed", "cancelled"})
+
+    async def event_stream() -> AsyncIterator[str]:
+        deadline = time.monotonic() + float(max_seconds)
+        last_keepalive = time.monotonic()
+        last_signature: tuple[Any, ...] | None = None
+        current: dict[str, Any] | None = initial
+        interval = poll_interval_ms / 1000.0
+        while True:
+            if current is None:
+                yield format_sse("error", {"code": "JOB_NOT_FOUND", "message": "后台任务不存在"})
+                return
+            snapshot = _job_response(current, actor=actor)
+            signature = (snapshot.get("status"), snapshot.get("progress"), snapshot.get("message"), snapshot.get("updatedAt"))
+            if signature != last_signature:
+                event_name = "complete" if snapshot.get("status") in terminal_statuses else "progress"
+                yield format_sse(event_name, snapshot)
+                last_signature = signature
+                last_keepalive = time.monotonic()
+                if event_name == "complete":
+                    return
+            now = time.monotonic()
+            if now >= deadline or await request.is_disconnected():
+                return
+            if now - last_keepalive >= 15.0:
+                yield ": keepalive\n\n"
+                last_keepalive = now
+            await asyncio.sleep(interval)
+            current = await asyncio.to_thread(job_store.get_job, job_id)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @router.post("/api/jobs/{job_id}/cancel", response_model=BackgroundJobSummary)

@@ -341,10 +341,10 @@ def create_app() -> FastAPI:
         # Learners may follow only their own image-import work. The generic job
         # API also carries textbook paths, model traces and source content, so
         # it stays teacher-only unless the durable job proves this narrow scope.
-        job_match = re.fullmatch(r"/api/jobs/([^/]+)(?:/(cancel|retry))?", path)
+        job_match = re.fullmatch(r"/api/jobs/([^/]+)(?:/(cancel|retry|events))?", path)
         if job_match and actor["role"] == "student":
             if not (
-                (method == "GET" and job_match.group(2) is None)
+                (method == "GET" and job_match.group(2) in {None, "events"})
                 or (method == "POST" and job_match.group(2) in {"cancel", "retry"})
             ):
                 return JSONResponse(status_code=403, content={"detail": "此操作需要教师会话"})
