@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { playSpeech, stopSpeech } from "../../speech";
-import {
-  ApiRequestError,
-} from "../../api/client";
+import { ApiRequestError } from "../../api/client";
 import {
   cancelVoiceResponse,
   confirmVoiceTranscript,
@@ -40,6 +38,15 @@ type RecognitionWindow = Window & {
 export type VoiceTutorPanelProps = VoiceSessionScope & { blockTitle: string };
 
 const LOCAL_STORAGE_PREFIX = "dotty.voice-session.v1:";
+const EXT_BY_MIME: Record<string, string> = {
+  "audio/mp4": ".m4a",
+  "video/mp4": ".m4a",
+  "audio/wav": ".wav",
+  "audio/x-wav": ".wav",
+  "audio/mpeg": ".mp3",
+  "audio/ogg": ".ogg",
+  "audio/flac": ".flac",
+};
 
 function recognitionConstructor(): RecognitionConstructor | null {
   if (typeof window === "undefined") return null;
@@ -54,17 +61,18 @@ function recorderSupported(): boolean {
 }
 
 function localStorageKey(scope: VoiceSessionScope): string {
-  return `${LOCAL_STORAGE_PREFIX}${[scope.learnerId, scope.sourceKind === "courseware" ? `courseware:${scope.coursewareId}` : scope.chapterId, scope.publicationId, scope.sourceKind === "courseware" ? scope.pageId : scope.lessonId, scope.blockId].map(encodeURIComponent).join(":")}`;
+  const parts = [
+    scope.learnerId,
+    scope.sourceKind === "courseware" ? `courseware:${scope.coursewareId}` : scope.chapterId,
+    scope.publicationId,
+    scope.sourceKind === "courseware" ? scope.pageId : scope.lessonId,
+    scope.blockId,
+  ];
+  return `${LOCAL_STORAGE_PREFIX}${parts.map(encodeURIComponent).join(":")}`;
 }
 
 function fileExtension(blob: Blob): string {
-  const type = blob.type.split(";", 1)[0].toLowerCase();
-  if (type === "audio/mp4" || type === "video/mp4") return ".m4a";
-  if (type === "audio/wav" || type === "audio/x-wav") return ".wav";
-  if (type === "audio/mpeg") return ".mp3";
-  if (type === "audio/ogg") return ".ogg";
-  if (type === "audio/flac") return ".flac";
-  return ".webm";
+  return EXT_BY_MIME[blob.type.split(";", 1)[0].toLowerCase()] ?? ".webm";
 }
 
 export function useVoiceTutor(props: VoiceTutorPanelProps) {
@@ -103,9 +111,16 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
   const draftSequenceRef = useRef(0);
   const draftQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-  const setCurrentSession = useCallback((next: VoiceSession) => {
-    setSession(next);
-  }, []);
+  const setCurrentSession = useCallback((next: VoiceSession) => setSession(next), []);
+  const stopMediaStream = () => {
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+  };
+  const clearPendingResponse = () => {
+    pendingGenerationRef.current = null;
+    setPendingGeneration(null);
+    responseControllerRef.current = null;
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -129,7 +144,12 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
                 setBusy(true);
               }
               setTranscript(restored.draftTranscript?.text ?? "");
-              setTranscriptSource(restored.draftTranscript?.source === "browser_speech_recognition" || restored.draftTranscript?.source === "speech_to_text" ? restored.draftTranscript.source : "manual");
+              setTranscriptSource(
+                restored.draftTranscript?.source === "browser_speech_recognition"
+                || restored.draftTranscript?.source === "speech_to_text"
+                  ? restored.draftTranscript.source
+                  : "manual",
+              );
               const score = restored.draftTranscript?.confidence?.score;
               setBrowserConfidence(typeof score === "number" ? score : null);
               return;
@@ -158,15 +178,15 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
       mountedRef.current = false;
       responseControllerRef.current?.abort();
       responseControllerRef.current = null;
-      const pendingGeneration = pendingGenerationRef.current;
-      const activeCredential = credentialRef.current;
-      if (pendingGeneration !== null && activeCredential) {
-        void cancelVoiceResponse(activeCredential, pendingGeneration).catch(() => undefined);
+      const activeGen = pendingGenerationRef.current;
+      const activeCred = credentialRef.current;
+      if (activeGen !== null && activeCred) {
+        void cancelVoiceResponse(activeCred, activeGen).catch(() => undefined);
       }
       pendingGenerationRef.current = null;
       recognitionRef.current?.abort();
       if (recorderRef.current?.state === "recording") recorderRef.current.stop();
-      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      stopMediaStream();
       if (recordingTimerRef.current !== null) window.clearTimeout(recordingTimerRef.current);
       stopSpeech();
       if (recordingUrlRef.current) URL.revokeObjectURL(recordingUrlRef.current);
@@ -174,9 +194,7 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
   }, [scope, scopeKey, setCurrentSession]);
 
   useEffect(() => {
-    if (!session || !credential || !transcript.trim()) return;
-    const draft = session.draftTranscript;
-    if (draft?.text === transcript.trim()) return;
+    if (!session || !credential || !transcript.trim() || session.draftTranscript?.text === transcript.trim()) return;
     const sequence = ++draftSequenceRef.current;
     const timer = window.setTimeout(() => {
       draftQueueRef.current = draftQueueRef.current.then(async () => {
@@ -185,7 +203,9 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
           const next = await saveVoiceTranscript(credential, transcript, transcriptSource, browserConfidence);
           if (mountedRef.current && sequence === draftSequenceRef.current) setCurrentSession(next);
         } catch (saveError) {
-          if (mountedRef.current && sequence === draftSequenceRef.current) setError(saveError instanceof Error ? saveError.message : "转写保存失败");
+          if (mountedRef.current && sequence === draftSequenceRef.current) {
+            setError(saveError instanceof Error ? saveError.message : "转写保存失败");
+          }
         }
       });
     }, 500);
@@ -211,18 +231,14 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
         return;
       }
       mediaStreamRef.current = stream;
-      const mimeType = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"]
-        .find((type) => MediaRecorder.isTypeSupported(type));
+      const mimeType = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t));
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       const chunks: BlobPart[] = [];
       recorderRef.current = recorder;
       recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
-      recorder.onerror = () => {
-        if (mountedRef.current) setError("录音中断，请重新录制或上传录音");
-      };
+      recorder.onerror = () => { if (mountedRef.current) setError("录音中断，请重新录制或上传录音"); };
       recorder.onstop = () => {
-        mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
-        mediaStreamRef.current = null;
+        stopMediaStream();
         if (!mountedRef.current) return;
         const blob = new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
         if (!blob.size) {
@@ -243,8 +259,7 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
         setRecording(false);
       }, 60_000);
     } catch (recordError) {
-      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
-      mediaStreamRef.current = null;
+      stopMediaStream();
       setRecording(false);
       setError(recordError instanceof Error ? recordError.message : "无法开始录音");
     }
@@ -285,17 +300,16 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
     setRecognizing(true);
     setError("");
     setNotice("浏览器正在分析这段录音；识别结果仍须由你检查并确认。");
-    const audio = player;
-    audio.currentTime = 0;
+    player.currentTime = 0;
     recognition.onresult = (event) => {
       const phrases: string[] = [];
       const scores: number[] = [];
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const result = event.results[index];
         if (!result.isFinal) continue;
-        const alternative = result[0];
-        if (alternative.transcript.trim()) phrases.push(alternative.transcript.trim());
-        if (Number.isFinite(alternative.confidence) && alternative.confidence >= 0 && alternative.confidence <= 1) scores.push(alternative.confidence);
+        const alt = result[0];
+        if (alt.transcript.trim()) phrases.push(alt.transcript.trim());
+        if (Number.isFinite(alt.confidence) && alt.confidence >= 0 && alt.confidence <= 1) scores.push(alt.confidence);
       }
       if (phrases.length) {
         setTranscript(phrases.join(" "));
@@ -313,7 +327,7 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
       if (recognitionRef.current === recognition) recognitionRef.current = null;
     };
     try {
-      await audio.play();
+      await player.play();
       recognition.start(track);
     } catch (recognitionError) {
       recognition.abort();
@@ -361,8 +375,6 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
   const confirmAndRespond = async () => {
     if (!session || !credential || !transcript.trim()) return;
     setBusy(true);
-    // Invalidate a pending debounce save; this operation writes and confirms
-    // the latest text atomically from the learner's point of view.
     draftSequenceRef.current += 1;
     setError("");
     setNotice("先保存并确认这段转写，然后开始生成当前步骤的追问。");
@@ -374,24 +386,20 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
       if (!revision) throw new Error("转写还没有保存，无法确认");
       const confirmed = await confirmVoiceTranscript(credential, revision, transcript);
       setCurrentSession(confirmed);
-      const turnId = crypto.randomUUID();
       const expectedGeneration = confirmed.generation;
       const claimedGeneration = expectedGeneration + 1;
       pendingGenerationRef.current = claimedGeneration;
       setPendingGeneration(claimedGeneration);
       const controller = new AbortController();
       responseControllerRef.current = controller;
-      const result = await requestVoiceResponse(credential, {
-        turnId,
-        transcriptRevision: revision,
-        expectedGeneration,
-      }, controller.signal);
-      pendingGenerationRef.current = null;
-      setPendingGeneration(null);
-      responseControllerRef.current = null;
+      const result = await requestVoiceResponse(
+        credential,
+        { turnId: crypto.randomUUID(), transcriptRevision: revision, expectedGeneration },
+        controller.signal,
+      );
+      clearPendingResponse();
       if (!mountedRef.current) return;
-      const restored = await getVoiceSession(credential);
-      setCurrentSession(restored);
+      setCurrentSession(await getVoiceSession(credential));
       if (result.status === "superseded") {
         setNotice("这条追问已取消，没有覆盖当前步骤。可以重新确认转写再试一次。");
         return;
@@ -399,14 +407,10 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
       if (result.turn?.response) {
         setNotice("导师已回应。转写只用于本轮对话，不会记作答题或掌握证据。");
         setSpeaking(true);
-        void playSpeech(result.turn.response).finally(() => {
-          if (mountedRef.current) setSpeaking(false);
-        });
+        void playSpeech(result.turn.response).finally(() => { if (mountedRef.current) setSpeaking(false); });
       }
     } catch (responseError) {
-      pendingGenerationRef.current = null;
-      setPendingGeneration(null);
-      responseControllerRef.current = null;
+      clearPendingResponse();
       if (responseError instanceof DOMException && responseError.name === "AbortError") return;
       setError(responseError instanceof Error ? responseError.message : "导师暂时无法回应，请稍后重试");
       setNotice("");
@@ -420,9 +424,7 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
     const generation = pendingGenerationRef.current;
     if (!activeCredential || generation === null) return;
     responseControllerRef.current?.abort();
-    responseControllerRef.current = null;
-    pendingGenerationRef.current = null;
-    setPendingGeneration(null);
+    clearPendingResponse();
     stopSpeech();
     setSpeaking(false);
     try {
@@ -438,21 +440,15 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
     }
   };
 
-  const stopTutorSpeech = () => {
-    stopSpeech();
-    setSpeaking(false);
-  };
-
+  const stopTutorSpeech = () => { stopSpeech(); setSpeaking(false); };
   const savedDraft = session?.draftTranscript;
-  const savedConfidence = savedDraft?.confidence;
-  const hasBrowserRecognition = Boolean(recognitionConstructor());
 
   return {
-    session, recordingUrl, recordingBlob, recording, hasBrowserRecognition, audioRef,
+    session, recordingUrl, recordingBlob, recording, hasBrowserRecognition: Boolean(recognitionConstructor()), audioRef,
     recordingSupported: recorderSupported(),
     startRecording, stopRecording, busy, speaking, stopTutorSpeech, recognizing, transcribeInBrowser,
     transcribeWithServer, selectAudioFile, transcript, setTranscript,
-    setTranscriptSource, setBrowserConfidence, browserConfidence, savedDraft, savedConfidence,
+    setTranscriptSource, setBrowserConfidence, browserConfidence, savedDraft, savedConfidence: savedDraft?.confidence,
     error, setError, notice, confirmAndRespond, cancelResponse, pendingGeneration,
   };
 }
