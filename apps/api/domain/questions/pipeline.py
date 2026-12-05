@@ -691,6 +691,17 @@ def build_question_content_blocks(payload: dict[str, Any], source_block: str, so
     return blocks
 
 
+def _iter_content_blocks(content_blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    flattened: list[dict[str, Any]] = []
+    for block in content_blocks:
+        if block.get("type") == "options":
+            for item in block.get("items", []):
+                flattened.extend(item.get("contentBlocks", []))
+        else:
+            flattened.append(block)
+    return flattened
+
+
 def validate_question_payload(payload: dict[str, Any], source_block: str, source_images: list[str]) -> dict[str, Any]:
     """执行确定性发布检查，返回错误证据但不直接抛异常。"""
     question = payload["question"]
@@ -698,13 +709,8 @@ def validate_question_payload(payload: dict[str, Any], source_block: str, source
     errors.extend(f"OCR 来源公式损坏，请对照原页修订：{problem}" for problem in formula_problems(source_block))
     warnings: list[str] = []
     for audit in payload.get("_imagePlaceholderAudits", []):
-        if not isinstance(audit, dict):
-            continue
-        errors.extend(
-            f"图片占位符校验失败：{error}"
-            for error in audit.get("errors", [])
-            if error
-        )
+        if isinstance(audit, dict):
+            errors.extend(f"图片占位符校验失败：{error}" for error in audit.get("errors", []) if error)
     expected_images = [Path(reference).name for reference in source_images]
     actual_images = [Path(str(url)).name for url in question.get("imageUrls", [])]
     if actual_images != expected_images:
@@ -738,76 +744,43 @@ def validate_question_payload(payload: dict[str, Any], source_block: str, source
         label_only = bool(re.fullmatch(r"(?:\([A-H]\)|[A-H][.:：、]?)", option))
         if (not option or label_only) and index >= len(option_images):
             errors.append(f"选项 {chr(65 + index)} 缺少内容或图片")
-    # 比对“题干里成行列出的选项正文”与结构化选项，而不是比对标签序列。
-    # 标签序列不可靠：题干正文里的 “点A、B分别表示…” 也会被 CHOICE_MARKER_PATTERN
-    # 匹配成一个 A，于是三选项题的标签序列变成 ["A","A","B","C"]，旧的
-    # `[:4] == ["A","B","C","D"]` 比对永远落空，题干和选项按钮会重复显示同样内容。
-    # 要求逐项全部命中，宁可漏报也不误伤正常题目。
     if len(options) >= 2:
         prompt_option_lines = {
             (match.group(1) or match.group(2)): match.group(3).strip()
             for match in PROMPT_OPTION_LINE_PATTERN.finditer(prompt)
         }
-        # 题干里一行选项都没有时，`prompt_option_lines` 是空字典；图片选择题的结构化
-        # 选项本身就是裸标签（`_option_body("(A)", 0)` == ""），`.get(label, "")` 两边
-        # 都会得到空字符串，永远判定“重复”。缺失的标签必须比对成“肯定不相等”，而不是
-        # 让默认值凑巧撞上空字符串。
         duplicated = bool(prompt_option_lines) and all(
             prompt_option_lines.get(chr(65 + index), _MISSING_PROMPT_OPTION) == _option_body(option, index)
             for index, option in enumerate(options)
         )
         bare_labels = [match.group(1) or match.group(2) for match in STANDALONE_CHOICE_MARKER_PATTERN.finditer(prompt)]
-        duplicate_image_labels = (
-            len(option_images) == len(options) == 4
-            and bare_labels == ["A", "B", "C", "D"]
-        )
+        duplicate_image_labels = len(option_images) == len(options) == 4 and bare_labels == ["A", "B", "C", "D"]
         if duplicated or duplicate_image_labels:
             errors.append("题干中重复包含结构化选项")
     content_blocks = question.get("contentBlocks", [])
     if not content_blocks:
         errors.append("缺少 contentBlocks")
-    # 安全网：正常化之后不应再有未结构化的图片引用残留在任何文本片段里。这条检查
-    # 本身不修复问题，只是让清理逻辑的漏洞（例如新出现的题型没有覆盖到）在发布前
-    # 就变成一个确定性错误，而不是被学生在页面上看到源码字符。
-    text_fragments = [prompt, *options]
-    for block in content_blocks:
-        if block.get("type") == "text":
-            text_fragments.append(str(block.get("text", "")))
-        elif block.get("type") == "options":
-            for item in block.get("items", []):
-                for inner in item.get("contentBlocks", []):
-                    if inner.get("type") == "text":
-                        text_fragments.append(str(inner.get("text", "")))
-    for fragment in text_fragments:
+    leaf_blocks = _iter_content_blocks(content_blocks)
+    rendered_text_blocks = [str(block.get("text", "")) for block in leaf_blocks if block.get("type") == "text"]
+    for fragment in [prompt, *options, *rendered_text_blocks]:
         residue = MARKDOWN_IMAGE_PATTERN.search(fragment) or BARE_IMAGE_REFERENCE_PATTERN.search(fragment)
         if residue:
-            evidence = residue.group(0)[:80]
-            errors.append(f"题干残留未结构化的图片引用：{evidence}")
+            errors.append(f"题干残留未结构化的图片引用：{residue.group(0)[:80]}")
     block_images = [Path(str(block.get("url", ""))).name for block in content_blocks if block.get("type") == "image"]
-    block_option_images = [Path(str(item.get("imageUrl", ""))).name for block in content_blocks if block.get("type") == "options" for item in block.get("items", []) if item.get("imageUrl")]
+    block_option_images = [
+        Path(str(item.get("imageUrl", ""))).name
+        for block in content_blocks if block.get("type") == "options"
+        for item in block.get("items", []) if item.get("imageUrl")
+    ]
     if block_images + block_option_images != actual_images:
         errors.append("contentBlocks 中的图片顺序与题目图片不一致")
-    # 安全网：表格必须已被解析成结构化 table 块。`prompt` 字段本身仍保留原始 OCR
-    # 文本（供模型上下文和来源审计使用），不会被渲染给学生，所以这里只检查真正
-    # 渲染给学生的 contentBlocks text 片段；任何原始 <table>/<tr>/<td> 标签残留在
-    # 里面，说明表格解析逻辑存在遗漏，此时应显式进入人工复核，而不是把 HTML 标签
-    # 当文字展示给学生。
-    table_residue_fragments: list[str] = []
-    for block in content_blocks:
-        if block.get("type") == "text":
-            table_residue_fragments.append(str(block.get("text", "")))
-        elif block.get("type") == "options":
-            for item in block.get("items", []):
-                for inner in item.get("contentBlocks", []):
-                    if inner.get("type") == "text":
-                        table_residue_fragments.append(str(inner.get("text", "")))
-    for fragment in table_residue_fragments:
+    for fragment in rendered_text_blocks:
         residue = TABLE_TAG_PATTERN.search(fragment)
         if residue:
             start = max(0, residue.start() - 10)
             evidence = fragment[start:residue.start() + 40].replace("\n", " ")
             errors.append(f"题干残留未结构化的表格标记：{evidence}")
-    math_blocks = [str(block.get("latex", "")) for block in content_blocks if block.get("type") == "math"] + [str(inner.get("latex", "")) for block in content_blocks if block.get("type") == "options" for item in block.get("items", []) for inner in item.get("contentBlocks", []) if inner.get("type") == "math"]
+    math_blocks = [str(block.get("latex", "")) for block in leaf_blocks if block.get("type") == "math"]
     for index, latex in enumerate(math_blocks, start=1):
         evidence = latex[:80].replace("\n", " ")
         if not latex:
