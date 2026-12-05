@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AppHeader, Badge, Button, Notice, PageShell } from "../../components/ui";
 import "./teacher.css";
 import { AssignmentComposer } from "./AssignmentComposer";
@@ -21,8 +22,13 @@ function formatDueAt(value: number | null): string {
   return value ? new Date(value * 1000).toLocaleDateString("zh-CN") : "未设置截止时间";
 }
 
+type TeacherViewMode = "all" | "manage" | "insights";
+
 export function TeacherClassroomApp() {
+  const [viewMode, setViewMode] = useState<TeacherViewMode>("all");
   const { classes, publications, selectedClassId, classDetail, dashboard, selectedAssignmentId, className, setClassName, learnerId, setLearnerId, displayName, setDisplayName, publicationId, setPublicationId, assignmentTitle, setAssignmentTitle, dueDate, setDueDate, loading, pending, error, dashboardError, reviewMessage, reviewPendingKey, personalizing, overrideScores, setOverrideScores, planning, reviewMetrics, refreshDashboard, selectAssignment, selectClass, saveClass, saveMember, analyzeAssignment, saveAssignment, generatePersonalized, saveTeacherReview } = useTeacherClassroomWorkspace();
+  const showManage = viewMode === "all" || viewMode === "manage";
+  const showInsights = viewMode === "all" || viewMode === "insights";
   return (
     <PageShell className="teacher-shell">
       <AppHeader backTo="/" subtitle="教师工作台" actions={<Badge tone="brand">{PRODUCT_TERMS.demoBadge}</Badge>} />
@@ -85,7 +91,12 @@ export function TeacherClassroomApp() {
             </section>
           ) : (
             <section className="teacher-main">
-              <section className="teacher-card panel">
+              <div className="teacher-view-tabs" role="group" aria-label="工作台视图">
+                <button type="button" aria-pressed={viewMode === "all"} onClick={() => setViewMode("all")}>全部视图</button>
+                <button type="button" aria-pressed={viewMode === "manage"} onClick={() => setViewMode("manage")}>班级与作业</button>
+                <button type="button" aria-pressed={viewMode === "insights"} onClick={() => setViewMode("insights")}>学情与讲评</button>
+              </div>
+              {showManage && <section className="teacher-card panel">
                 <div className="teacher-section-heading">
                   <div>
                     <span className="eyebrow">班级</span>
@@ -132,9 +143,9 @@ export function TeacherClassroomApp() {
                 <small className="teacher-field-hint">
                   学生标识是学生端使用的账号名，本地演示环境固定为 <code>local-demo</code>；它必须和学生实际作答时使用的标识一致，否则看板统计不到这名学生。
                 </small>
-              </section>
+              </section>}
 
-              <section className="teacher-card panel">
+              {showManage && <section className="teacher-card panel">
                 <div className="teacher-section-heading">
                   <div>
                     <span className="eyebrow">作业指派</span>
@@ -177,9 +188,9 @@ export function TeacherClassroomApp() {
                     ))}
                   </ul>
                 )}
-              </section>
+              </section>}
 
-              {dashboard && (
+              {showInsights && dashboard && (
                 <section className="teacher-card panel dashboard-card">
                   <div className="teacher-section-heading">
                     <div>
@@ -326,14 +337,14 @@ export function TeacherClassroomApp() {
                 </section>
               )}
 
-              {dashboard && (
+              {showInsights && dashboard && (
                 <LectureChecklistPanel
                   classId={selectedClassId}
                   assignmentId={dashboard.assignment.assignmentId}
                 />
               )}
 
-              {!dashboard && dashboardError && (
+              {showInsights && !dashboard && dashboardError && (
                 <Notice tone="danger" className="teacher-notice">
                   掌握度看板加载失败：{dashboardError}
                   <Button className="teacher-retry" onClick={() => void refreshDashboard(selectedClassId, selectedAssignmentId)}>
@@ -341,7 +352,7 @@ export function TeacherClassroomApp() {
                   </Button>
                 </Notice>
               )}
-              {!dashboard && !dashboardError && classDetail.assignments.length === 0 && (
+              {showInsights && !dashboard && !dashboardError && classDetail.assignments.length === 0 && (
                 <p className="teacher-empty-note">先布置一份作业，班级掌握度看板会显示在这里。</p>
               )}
             </section>

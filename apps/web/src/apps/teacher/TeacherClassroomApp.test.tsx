@@ -140,4 +140,22 @@ describe("TeacherClassroomApp", () => {
     await vi.waitFor(() => expect(calls.some((call) => call.includes("/personalized"))).toBe(true));
     expect(screen.queryByRole("button", { name: "生成个性化作业" })).toBeNull();
   });
+
+  it("user Given a selected class When switching between management and insights views Then only the chosen workspace section renders", async () => {
+    render(<MemoryRouter initialEntries={["/teacher"]}><TeacherClassroomApp /></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "布置作业" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "一次函数练习" })).toBeVisible();
+
+    screen.getByRole("button", { name: "班级与作业" }).click();
+    await vi.waitFor(() => expect(screen.queryByRole("heading", { name: "一次函数练习" })).toBeNull());
+    expect(screen.getByRole("heading", { name: "布置作业" })).toBeVisible();
+
+    screen.getByRole("button", { name: "学情与讲评" }).click();
+    await vi.waitFor(() => expect(screen.queryByRole("heading", { name: "布置作业" })).toBeNull());
+    expect(screen.getByRole("heading", { name: "一次函数练习" })).toBeVisible();
+
+    screen.getByRole("button", { name: "全部视图" }).click();
+    await vi.waitFor(() => expect(screen.getByRole("heading", { name: "布置作业" })).toBeVisible());
+    expect(screen.getByRole("heading", { name: "一次函数练习" })).toBeVisible();
+  });
 });

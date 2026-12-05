@@ -57,7 +57,9 @@
 }
 
 .student-hero {
-  margin: 16px 0 16px;
+  display: grid;
+  gap: 18px;
+  margin: 16px 0 18px;
   padding: clamp(22px, 4vw, 32px);
   border: 1px solid var(--c-line);
   border-radius: var(--radius-xl);
@@ -100,12 +102,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  margin: 0 0 18px;
-  padding: 20px clamp(18px, 4vw, 28px);
-  border: 1px solid var(--c-brand);
+  margin: 0;
+  padding: 18px clamp(16px, 3vw, 24px);
+  border: 1px solid color-mix(in srgb, var(--c-brand) 28%, var(--c-line));
   border-radius: var(--radius-lg);
-  background: linear-gradient(135deg, var(--c-brand-soft) 0%, var(--c-surface) 58%);
-  box-shadow: var(--shadow-sm);
+  background: linear-gradient(135deg, var(--c-brand-soft) 0%, var(--c-surface-tint) 100%);
 }
 
 .student-continuous-entry h2 {

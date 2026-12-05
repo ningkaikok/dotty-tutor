@@ -106,49 +106,51 @@ export function StudentLearningApp() {
 
       <StudentNav />
 
-      <section className="student-hero">
-        <span className="eyebrow">今日</span>
-        <h1>
-          {loading
-            ? "正在整理今天的任务…"
-            // 全部请求失败时不能说“没有待办”：那是读不到数据的假象，会让学生
-            // 以为今天已经做完。
-            : allFailed
-              ? "暂时读不到今天的任务"
-              : taskCount > 0 ? `今天有 ${taskCount} 件事` : error ? "已加载的内容中没有待办" : "今天没有待办任务"}
-        </h1>
-        <p>
-          {loading
-            ? "正在读取作业、错题、复习计划和练习进度。"
-            : allFailed
-              ? "作业、错题、复习和练习都没有加载成功。请检查网络后刷新页面重试。"
-              : error
-                ? "部分内容还未加载成功，当前列表可能不完整。请刷新后重试。"
-                : taskCount === 0 && nextLearningAction?.kind === "practice"
-                  ? "今天的待办已处理，可以继续已发布的练习。"
-                : taskCount > 0
-                  ? "可以从下面的任务开始，也可以选择你现在需要的练习。"
-                  : "当前没有未完成作业、待确认或待订正错题，也没有到期复习。仍可从下面选择已发布练习或课程。"}
-        </p>
-      </section>
+      <section className={`student-hero${!loading && nextLearningAction && nextLearningAction.kind !== "none" ? " has-focus-action" : ""}`}>
+        <div className="student-hero-copy">
+          <span className="eyebrow">今日</span>
+          <h1>
+            {loading
+              ? "正在整理今天的任务…"
+              // 全部请求失败时不能说“没有待办”：那是读不到数据的假象，会让学生
+              // 以为今天已经做完。
+              : allFailed
+                ? "暂时读不到今天的任务"
+                : taskCount > 0 ? `今天有 ${taskCount} 件事` : error ? "已加载的内容中没有待办" : "今天没有待办任务"}
+          </h1>
+          <p>
+            {loading
+              ? "正在读取作业、错题、复习计划和练习进度。"
+              : allFailed
+                ? "作业、错题、复习和练习都没有加载成功。请检查网络后刷新页面重试。"
+                : error
+                  ? "部分内容还未加载成功，当前列表可能不完整。请刷新后重试。"
+                  : taskCount === 0 && nextLearningAction?.kind === "practice"
+                    ? "今天的待办已处理，可以继续已发布的练习。"
+                  : taskCount > 0
+                    ? "可以从下面的任务开始，也可以选择你现在需要的练习。"
+                    : "当前没有未完成作业、待确认或待订正错题，也没有到期复习。仍可从下面选择已发布练习或课程。"}
+          </p>
+        </div>
 
-      {!loading && nextLearningAction && nextLearningAction.kind !== "none" && (
-        <section className="student-continuous-entry" aria-label="连续学习入口">
-          <div>
-            <span className="eyebrow">下一项</span>
-            <h2>{nextLearningAction.title || "继续学习"}</h2>
-            <p>按已保存的作答、订正和复习进度继续，完成当前任务后自动准备下一项。</p>
-          </div>
-          <Button
-            variant="primary"
-            className="continuous-entry-action"
-            aria-label={`${continuousActionLabel(nextLearningAction.kind, nextLearningAction.learnerStatus)}：${nextLearningAction.title || "下一项学习任务"}`}
-            onClick={() => navigate("/learn/continue")}
-          >
-            {continuousActionLabel(nextLearningAction.kind, nextLearningAction.learnerStatus)}
-          </Button>
-        </section>
-      )}
+        {!loading && nextLearningAction && nextLearningAction.kind !== "none" && (
+          <section className="student-continuous-entry" aria-label="连续学习入口">
+            <div>
+              <span className="eyebrow">下一项推荐</span>
+              <h2>{nextLearningAction.title || "继续学习"}</h2>
+              <p>按已保存的作答、订正和复习进度继续，完成当前任务后自动准备下一项。</p>
+            </div>
+            <Button
+              variant="accent"
+              className="continuous-entry-action"
+              aria-label={`${continuousActionLabel(nextLearningAction.kind, nextLearningAction.learnerStatus)}：${nextLearningAction.title || "下一项学习任务"}`}
+              onClick={() => navigate("/learn/continue")}
+            >
+              {continuousActionLabel(nextLearningAction.kind, nextLearningAction.learnerStatus)}
+            </Button>
+          </section>
+        )}
+      </section>
 
       {error && <p className="student-empty-note" role="alert">部分内容未能加载：{error}</p>}
 
