@@ -86,7 +86,17 @@ class DatabaseStore(EngineStoreMixin):
         else:
             self.database_url = resolve_database_url(database_url)
             self._owns_engine = True
-            self._init_engine_context(create_engine(self.database_url, future=True, pool_pre_ping=True))
+            pool_size = max(1, int(os.getenv("DOTTY_DB_POOL_SIZE", "10")))
+            max_overflow = max(0, int(os.getenv("DOTTY_DB_MAX_OVERFLOW", "20")))
+            self._init_engine_context(
+                create_engine(
+                    self.database_url,
+                    future=True,
+                    pool_pre_ping=True,
+                    pool_size=pool_size,
+                    max_overflow=max_overflow,
+                )
+            )
 
     @property
     def backend(self) -> str:

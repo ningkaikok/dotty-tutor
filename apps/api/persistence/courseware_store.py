@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import time
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import (
@@ -137,6 +138,20 @@ class CoursewareStore(EngineStoreMixin):
             query = select(courseware_records).where(courseware_records.c.record_id == record_id)
             row = connection.execute(query.with_for_update() if lock else query).mappings().first()
         return self._record(row)
+
+    def load_records(self, record_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        ids = [rid for rid in dict.fromkeys(record_ids) if rid]
+        if not ids:
+            return {}
+        with self.read_connection() as connection:
+            rows = connection.execute(
+                select(courseware_records).where(courseware_records.c.record_id.in_(ids))
+            ).mappings().all()
+        result: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if (parsed := self._record(row)) is not None:
+                result[str(row["record_id"])] = parsed
+        return result
 
     def load_plan(self, chapter_id: str, *, lock: bool = False) -> dict[str, Any] | None:
         return self.load_record(f"plan:{chapter_id}", lock=lock)

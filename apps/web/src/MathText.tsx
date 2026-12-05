@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from "react";
+import { createElement, memo, useMemo, type ReactNode } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { tokenizeRichText } from "./richTextParser";
@@ -9,10 +9,15 @@ interface MathTextProps {
   block?: boolean;
 }
 
+// Bound module-level cache so long sessions across many books stay memory-safe
+// while avoiding repeated KaTeX + DOMParser + React tree construction on re-renders.
+const MAX_KATEX_CACHE_SIZE = 500;
+const katexNodeCache = new Map<string, ReactNode>();
+
 /** Render the current text contract: ordinary text plus explicit `$...$` math. */
-export default function MathText({ text, className, block = false }: MathTextProps) {
+const MathText = memo(function MathText({ text, className, block = false }: MathTextProps) {
   const Tag = block ? "h2" : "span";
-  const fragments = tokenizeRichText(text);
+  const fragments = useMemo(() => tokenizeRichText(text), [text]);
 
   return (
     <Tag className={className}>
@@ -22,9 +27,16 @@ export default function MathText({ text, className, block = false }: MathTextPro
       })}
     </Tag>
   );
-}
+});
+
+export default MathText;
 
 function renderKatex(expression: string, displayMode: boolean): ReactNode {
+  const cacheKey = `${displayMode ? "1" : "0"}:${expression}`;
+  const cached = katexNodeCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
   const html = katex.renderToString(expression, {
     displayMode,
     throwOnError: false,
@@ -36,7 +48,17 @@ function renderKatex(expression: string, displayMode: boolean): ReactNode {
   if (typeof DOMParser === "undefined") return expression;
   const parsed = new DOMParser().parseFromString(`<span>${html}</span>`, "text/html");
   const root = parsed.body.firstElementChild;
-  return root ? Array.from(root.childNodes).map((node, index) => nodeToReact(node, index)) : expression;
+  const rendered: ReactNode = root
+    ? Array.from(root.childNodes).map((node, index) => nodeToReact(node, index))
+    : expression;
+  if (katexNodeCache.size >= MAX_KATEX_CACHE_SIZE) {
+    const oldestKey = katexNodeCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      katexNodeCache.delete(oldestKey);
+    }
+  }
+  katexNodeCache.set(cacheKey, rendered);
+  return rendered;
 }
 
 function nodeToReact(node: ChildNode, key: number): ReactNode {

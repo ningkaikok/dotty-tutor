@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import and_, or_, select, update
@@ -19,6 +20,7 @@ from persistence.legacy_cleanup_guards import (
     payload_targets_any_tombstoned_output,
     source_upload_id_for_payload,
     tombstoned_ids,
+    tombstoned_job_ids,
 )
 from persistence.schema import background_jobs
 
@@ -152,6 +154,34 @@ class JobStore(DatabaseStore):
                 return None
         return self._row_to_job(row)
 
+    def get_jobs_by_ids(self, job_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        ids = [jid for jid in dict.fromkeys(job_ids) if jid]
+        if not ids:
+            return {}
+        with self.engine.connect() as connection:
+            rows = connection.execute(select(background_jobs).where(background_jobs.c.job_id.in_(ids))).mappings().all()
+            if not rows:
+                return {}
+            retired = tombstoned_job_ids(connection)
+            return {str(r["job_id"]): self._row_to_job(r) for r in rows if str(r["job_id"]) not in retired}
+
+    def get_by_idempotency_keys(self, idempotency_keys: Iterable[str]) -> dict[str, dict[str, Any]]:
+        keys = [k for k in dict.fromkeys(idempotency_keys) if k]
+        if not keys:
+            return {}
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(background_jobs).where(background_jobs.c.idempotency_key.in_(keys))
+            ).mappings().all()
+            if not rows:
+                return {}
+            retired = tombstoned_job_ids(connection)
+            return {
+                str(r["idempotency_key"]): self._row_to_job(r)
+                for r in rows
+                if r["idempotency_key"] and str(r["job_id"]) not in retired
+            }
+
     def list_jobs(self, *, status: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         if status is not None and status not in JOB_STATUSES:
             raise ValueError(f"未知任务状态：{status}")
@@ -160,7 +190,10 @@ class JobStore(DatabaseStore):
             query = query.where(background_jobs.c.status == status)
         with self.engine.connect() as connection:
             rows = connection.execute(query).mappings().all()
-            return [self._row_to_job(r) for r in rows if not job_is_tombstoned(connection, str(r["job_id"]))]
+            if not rows:
+                return []
+            retired = tombstoned_job_ids(connection)
+            return [self._row_to_job(r) for r in rows if str(r["job_id"]) not in retired]
 
     def recover_expired_leases(self, *, now: float | None = None) -> int:
         timestamp = time.time() if now is None else now

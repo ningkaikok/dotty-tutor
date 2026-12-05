@@ -151,26 +151,29 @@ class OcrRuntime:
         )
 
     def page_count(self, source_path: Path) -> int:
-        """使用 MinerU 环境中的 PDFium 快速读取页数。"""
-        command = self.mineru_command()
-        if command is None and self.mineru_api_available():
+        """优先进程内读取页数；仅在 pypdf 无法解析受损 PDF 时回退到 MinerU PDFium 子进程。"""
+        try:
             return len(PdfReader(str(source_path)).pages)
-        interpreter = command.parent / "python" if command else None
-        if not interpreter or not interpreter.is_file():
-            raise RuntimeError("MinerU Python 环境不可用")
-        completed = subprocess.run(
-            [
-                str(interpreter),
-                "-c",
-                "import pypdfium2,sys; print(len(pypdfium2.PdfDocument(sys.argv[1])))",
-                str(source_path),
-            ],
-            capture_output=True, text=True, timeout=30, check=False,
-        )
-        if completed.returncode != 0:
-            detail = completed.stderr.strip() or completed.stdout.strip()
-            raise RuntimeError(f"PDFium 读取页数失败：{detail[-500:]}")
-        return int(completed.stdout.strip())
+        except Exception:
+            command = self.mineru_command()
+            if command is None and self.mineru_api_available():
+                raise
+            interpreter = command.parent / "python" if command else None
+            if not interpreter or not interpreter.is_file():
+                raise RuntimeError("MinerU Python 环境不可用")
+            completed = subprocess.run(
+                [
+                    str(interpreter),
+                    "-c",
+                    "import pypdfium2,sys; print(len(pypdfium2.PdfDocument(sys.argv[1])))",
+                    str(source_path),
+                ],
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+            if completed.returncode != 0:
+                detail = completed.stderr.strip() or completed.stdout.strip()
+                raise RuntimeError(f"PDFium 读取页数失败：{detail[-500:]}")
+            return int(completed.stdout.strip())
 
     @staticmethod
     def _persist_structured_output(output_dir: Path, asset_dir: Path) -> None:
