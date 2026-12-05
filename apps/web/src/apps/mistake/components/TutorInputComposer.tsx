@@ -15,12 +15,13 @@ const DEFAULT_CANVAS: TutorCanvasState = {
 };
 
 export function TutorInputComposer({
-  value, disabled, onChange, onPhoto, canvasState, onCanvasChange,
+  value, disabled, onChange, onPhoto, onSubmitShortcut, canvasState, onCanvasChange,
 }: {
   value: string;
   disabled?: boolean;
   onChange: (value: string) => void;
   onPhoto: (file: File) => void;
+  onSubmitShortcut?: () => void;
   canvasState?: TutorCanvasState | null;
   onCanvasChange: (value: TutorCanvasState | null) => void;
 }) {
@@ -34,6 +35,12 @@ export function TutorInputComposer({
         label="继续回答或描述你的想法"
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !disabled && onSubmitShortcut) {
+            event.preventDefault();
+            onSubmitShortcut();
+          }
+        }}
         placeholder="例如：我觉得要先比较这些数和 1 的大小……"
         disabled={disabled}
       />

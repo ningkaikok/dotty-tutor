@@ -57,43 +57,44 @@
 }
 
 .student-hero {
-  margin: 16px 0 14px;
-  padding: clamp(20px, 4vw, 28px);
-  border-radius: var(--radius-lg);
+  display: grid;
+  gap: 18px;
+  margin: 16px 0 18px;
+  padding: clamp(22px, 4vw, 32px);
+  border: 1px solid var(--c-line);
+  border-radius: var(--radius-xl);
   background: var(--c-surface);
+  box-shadow: var(--shadow-sm);
 }
 
 .student-hero .eyebrow { color: var(--c-brand); letter-spacing: .08em; }
 
 .student-hero h1 {
-  margin: 6px 0 6px;
-  font-size: clamp(28px, 4vw, 40px);
-  font-weight: 900;
+  margin: 6px 0 8px;
+  font-family: var(--font-serif);
+  font-size: clamp(28px, 4vw, 38px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
   line-height: 1.15;
 }
 
 .student-hero p {
-  max-width: 680px;
+  max-width: 660px;
   margin: 0;
   color: var(--c-ink-soft);
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1.7;
 }
 
-/*
- * 学生端持久导航（StudentNav）。列表级页面（/learn、/mistakes 列表态、
- * /mistakes/progress）常驻；任务进行中的页面（做题、拍照录入、确认、陪练）
- * 不渲染它，避免中途跳走的诱惑，见各页面里对 StudentNav 的引用位置。
- */
-
-
 .student-empty-note {
   margin: 8px 0 24px;
-  padding: 14px 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--c-line);
   border-radius: var(--radius-md);
-  color: var(--c-ink);
-  background: var(--c-accent-soft);
+  color: var(--c-ink-soft);
+  background: var(--c-surface-tint);
   font-size: 14px;
+  line-height: 1.6;
 }
 
 .student-continuous-entry {
@@ -101,22 +102,24 @@
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  margin: 0 0 18px;
-  padding: 20px clamp(18px, 4vw, 28px);
-  border: 1px solid var(--c-border);
+  margin: 0;
+  padding: 18px clamp(16px, 3vw, 24px);
+  border: 1px solid color-mix(in srgb, var(--c-brand) 28%, var(--c-line));
   border-radius: var(--radius-lg);
-  background: var(--c-surface);
+  background: linear-gradient(135deg, var(--c-brand-soft) 0%, var(--c-surface-tint) 100%);
 }
 
 .student-continuous-entry h2 {
   margin: 4px 0;
-  font-size: 22px;
-  font-weight: 900;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .student-continuous-entry p {
   margin: 0;
-  color: var(--c-ink-muted);
+  color: var(--c-ink-soft);
+  font-size: 14px;
   line-height: 1.6;
 }
 
@@ -131,16 +134,19 @@
 
 .continuous-learning-action,
 .continuous-retry {
-  min-height: 40px;
-  padding: 8px 14px;
-  border: 1px solid var(--c-border);
+  min-height: var(--touch-min);
+  padding: 9px 16px;
+  border: 1px solid var(--c-line-strong);
   border-radius: var(--radius-md);
   color: var(--c-ink);
   background: var(--c-surface);
   font: inherit;
-  font-weight: 800;
+  font-weight: 600;
   cursor: pointer;
+  transition: background-color .16s var(--ease-apple), border-color .16s var(--ease-apple);
 }
+.continuous-learning-action:hover,
+.continuous-retry:hover { background: var(--c-surface-tint); border-color: rgb(26 25 24 / 24%); }
 
 .continuous-retry { margin-top: 12px; }
 
@@ -166,48 +172,52 @@
   align-items: center;
   gap: 14px;
   padding: 16px 18px;
-  border-radius: 20px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--radius-lg);
   background: var(--c-surface);
+  box-shadow: var(--shadow-sm);
+  transition: border-color .18s var(--ease-apple), box-shadow .18s var(--ease-apple);
 }
+.today-queue-row:hover { border-color: var(--c-line-strong); box-shadow: var(--shadow-md); }
 
 .today-queue-index {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 14px;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
   color: var(--c-brand);
   background: var(--c-brand-soft);
-  font-size: 15px;
-  font-weight: 900;
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .today-queue-body { min-width: 0; }
-.today-queue-body h3 { margin: 0 0 2px; font-size: 16px; font-weight: 800; }
+.today-queue-body h3 { margin: 0 0 2px; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
 .today-queue-body p { margin: 0; overflow: hidden; color: var(--c-ink-soft); font-size: 13px; line-height: 1.55; text-overflow: ellipsis; white-space: nowrap; }
 
 .today-queue-badge {
-  padding: 3px 10px;
+  padding: 4px 10px;
   border-radius: var(--radius-pill);
-  color: var(--c-on-accent-soft);
-  background: var(--c-accent-soft);
+  color: var(--c-ink-soft);
+  background: var(--c-surface-tint);
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 600;
   white-space: nowrap;
 }
 
 .today-queue-action {
   min-height: var(--touch-min);
-  padding: 6px 16px;
-  border: 0;
-  border-radius: 14px;
+  padding: 8px 16px;
+  border: 1px solid var(--c-ink);
+  border-radius: var(--radius-md);
   color: var(--c-surface);
   background: var(--c-ink);
-  font-weight: 800;
+  font-weight: 600;
   white-space: nowrap;
 }
 
-.today-queue-action:hover { background: var(--c-brand); }
+.today-queue-action:hover { border-color: var(--c-brand); background: var(--c-brand); }
 
 .today-queue-action:focus-visible {
   outline: 3px solid var(--c-accent);
@@ -240,9 +250,9 @@
  * 题目选项、填空等共享组件的覆盖也只在这里生效，不影响教材讲解等其它使用 .app-shell 的页面。
  */
 .student-paper-shell { color: var(--c-ink); font-family: var(--font-bright); }
-.student-paper-shell .panel { border: 0; border-radius: var(--radius-xl); background: var(--c-surface); box-shadow: none; }
+.student-paper-shell .panel { border: 1px solid var(--c-line); border-radius: var(--radius-xl); background: var(--c-surface); box-shadow: var(--shadow-sm); }
 .student-paper-shell .eyebrow { color: var(--c-brand); letter-spacing: .08em; }
-.student-paper-header .paper-sync-badge { color: var(--c-on-success-soft); background: var(--c-success-soft); font-family: inherit; font-size: 12px; }
+.student-paper-header .paper-sync-badge { color: var(--c-on-success-soft); background: var(--c-success-soft); font-family: inherit; font-size: 12px; font-weight: 600; }
 .student-paper-route-state { min-height: 42vh; display: grid; align-content: center; justify-items: center; gap: 12px; text-align: center; }
 .student-paper-route-state span { color: var(--c-ink-muted); }
 
@@ -256,12 +266,12 @@
   margin-bottom: 10px;
   color: var(--c-ink-soft);
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 600;
 }
 
 .paper-question-progress-list {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
   padding: 4px;
   list-style: none;
@@ -272,22 +282,23 @@
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  border: 0;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--c-line);
   border-radius: var(--radius-sm);
   color: var(--c-brand);
   background: var(--c-brand-soft);
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 700;
+  transition: transform .14s var(--ease-apple), background-color .16s var(--ease-apple);
 }
 
-.paper-question-progress-item.todo { color: var(--c-ink-muted); background: var(--c-ground); }
-.paper-question-progress-item.correct { color: var(--c-surface); background: var(--c-brand); }
-.paper-question-progress-item.needs-fix { color: var(--c-ink); background: var(--c-accent); }
+.paper-question-progress-item.todo { color: var(--c-ink-muted); background: var(--c-surface-tint); }
+.paper-question-progress-item.correct { border-color: var(--c-on-success-soft); color: var(--c-on-success-soft); background: var(--c-success-soft); }
+.paper-question-progress-item.needs-fix { border-color: var(--c-accent-strong); color: var(--c-on-accent-soft); background: var(--c-accent-soft); }
 /* 当前题必须能在一排题号里被一眼认出，因此用实心描边而不是浅色阴影。 */
 .paper-question-progress-item.current { box-shadow: 0 0 0 2px var(--c-surface), 0 0 0 4px var(--c-ink); }
-.paper-question-progress-item.current.todo { color: var(--c-ink); font-weight: 900; }
+.paper-question-progress-item.current.todo { color: var(--c-ink); font-weight: 800; }
 
 .paper-learning-progress {
   display: grid;
@@ -300,14 +311,14 @@
 
 .paper-learning-progress > div:first-child small {
   display: block;
+  color: var(--c-ink-muted);
+  font-size: 13px;
 }
-
-.paper-learning-progress > div:first-child small { color: var(--c-ink-muted); font-size: 13px; }
 .paper-mastery-score { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: end; }
 .paper-mastery-score > span { color: var(--c-ink-muted); font-size: 13px; }
-.paper-mastery-score > strong { color: var(--c-brand); font-size: 24px; font-weight: 900; }
-.paper-mastery-track { grid-column: 1 / -1; height: 12px; overflow: hidden; border-radius: var(--radius-pill); background: var(--c-brand-soft); }
-.paper-mastery-track i { display: block; height: 100%; border-radius: inherit; background: var(--c-accent); transition: width .25s ease; }
+.paper-mastery-score > strong { color: var(--c-brand); font-size: 24px; font-weight: 700; }
+.paper-mastery-track { grid-column: 1 / -1; height: 8px; overflow: hidden; border-radius: var(--radius-pill); background: var(--c-surface-tint); }
+.paper-mastery-track i { display: block; height: 100%; border-radius: inherit; background: var(--c-brand); transition: width .28s var(--ease-apple); }
 
 .student-paper-panel {
   overflow: hidden;
@@ -317,44 +328,53 @@
 
 .student-paper-completed {
   margin-bottom: 22px;
-  padding: clamp(32px, 7vw, 72px) clamp(24px, 7vw, 80px);
+  padding: clamp(32px, 7vw, 64px) clamp(24px, 7vw, 72px);
   text-align: center;
 }
-.student-paper-completed h1 { margin: 12px 0; color: var(--c-ink); font-size: clamp(30px, 5vw, 48px); font-weight: 900; }
-.student-paper-completed p { max-width: 620px; margin: 0 auto; color: var(--c-ink-soft); line-height: 1.8; }
-.student-completed-actions { display: flex; justify-content: center; gap: 10px; margin-top: 26px; }
-.student-completed-actions button { min-height: 52px; padding: 10px 24px; border: 2px solid var(--c-line-strong); border-radius: var(--radius-pill); color: var(--c-ink); background: var(--c-surface); font-weight: 800; }
-.student-completed-actions .student-submit-button { color: var(--c-ink); border-color: var(--c-accent); background: var(--c-accent); font-weight: 900; }
+.student-paper-completed h1 { margin: 12px 0; color: var(--c-ink); font-family: var(--font-serif); font-size: clamp(28px, 4.5vw, 44px); font-weight: 700; }
+.student-paper-completed p { max-width: 600px; margin: 0 auto; color: var(--c-ink-soft); line-height: 1.75; }
+.student-completed-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 26px; }
+.student-completed-actions button { min-height: 48px; padding: 10px 22px; border: 1px solid var(--c-line-strong); border-radius: var(--radius-pill); color: var(--c-ink); background: var(--c-surface); font-weight: 600; transition: background-color .16s var(--ease-apple); }
+.student-completed-actions button:hover { background: var(--c-surface-tint); }
+.student-completed-actions .student-submit-button { color: var(--c-surface); border-color: var(--c-brand); background: var(--c-brand); font-weight: 700; }
+.student-completed-actions .student-submit-button:hover { border-color: var(--c-brand-strong); background: var(--c-brand-strong); }
 
 .student-question-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 24px;
+  gap: 20px;
   padding: 24px 28px 18px;
-  border-bottom: 2px solid var(--c-line);
+  border-bottom: 1px solid var(--c-line);
 }
 
 .student-question-header h1 {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   color: var(--c-ink);
-  font-size: clamp(24px, 3vw, 34px);
-  font-weight: 900;
+  font-family: var(--font-serif);
+  font-size: clamp(22px, 3vw, 32px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .student-question-nav { display: flex; gap: 8px; }
 .student-question-nav button,
 .student-help-button,
 .student-submit-button,
+.student-pause-button,
 .student-mistake-notice button {
-  min-height: 48px;
-  padding: 8px 20px;
-  border: 2px solid var(--c-line-strong);
+  min-height: 44px;
+  padding: 8px 18px;
+  border: 1px solid var(--c-line-strong);
   border-radius: var(--radius-pill);
   color: var(--c-ink);
   background: var(--c-surface);
-  font-weight: 800;
+  font-weight: 600;
+  transition: background-color .16s var(--ease-apple), border-color .16s var(--ease-apple), transform .14s var(--ease-apple);
 }
+.student-question-nav button:hover:not(:disabled),
+.student-help-button:hover:not(:disabled),
+.student-pause-button:hover:not(:disabled) { background: var(--c-surface-tint); border-color: rgb(26 25 24 / 24%); }
 
 .student-question-nav button:disabled,
 .student-help-button:disabled,
@@ -391,16 +411,16 @@
 }
 
 .student-answer-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
-.student-submit-button { color: var(--c-ink); border-color: var(--c-accent); background: var(--c-accent); font-weight: 900; }
-.student-submit-button:hover:not(:disabled) { border-color: var(--c-accent-strong); background: var(--c-accent-strong); }
+.student-submit-button { color: var(--c-surface); border-color: var(--c-brand); background: var(--c-brand); font-weight: 700; }
+.student-submit-button:hover:not(:disabled) { border-color: var(--c-brand-strong); background: var(--c-brand-strong); }
 
-.student-feedback { margin: 0 28px 22px; padding: 18px 20px; border-radius: 20px; color: var(--c-ink); background: var(--c-brand-soft); }
+.student-feedback { margin: 0 28px 22px; padding: 18px 20px; border: 1px solid var(--c-line); border-radius: var(--radius-lg); color: var(--c-ink); background: var(--c-brand-soft); }
 .student-feedback.correct { color: var(--c-on-success-soft); background: var(--c-success-soft); }
 .student-feedback.incorrect { color: var(--c-on-accent-soft); background: var(--c-accent-soft); }
 .student-feedback.partial { color: var(--c-on-info-soft); background: var(--c-info-soft); }
 .student-feedback-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.student-feedback-heading strong { font-size: 18px; font-weight: 900; }
-.student-feedback-heading span { color: inherit; opacity: .8; font-size: 12px; }
+.student-feedback-heading strong { font-size: 17px; font-weight: 700; }
+.student-feedback-heading span { color: inherit; opacity: .75; font-size: 12px; }
 .student-feedback p { margin: 6px 0 0; line-height: 1.7; }
 .student-paper-panel > .evaluation-evidence { margin: 0 28px 22px; }
 
@@ -411,13 +431,16 @@
   gap: 16px;
   margin: 0 28px 28px;
   padding: 14px 18px;
-  border-radius: 20px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--radius-lg);
   color: var(--c-ink);
   background: var(--c-accent-soft);
 }
 
 .student-mistake-notice button { flex: 0 0 auto; border-color: var(--c-ink); color: var(--c-surface); background: var(--c-ink); }
-.student-auto-advance { display: flex; justify-content: flex-end; margin: 0 28px 22px; }
+.student-mistake-notice button:hover { background: #302e2c; border-color: #302e2c; }
+.student-auto-advance { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin: 0 28px 22px; }
+.student-auto-advance [role="status"] { color: var(--c-ink-soft); font-size: 13px; margin-right: auto; }
 
 /* 题目作答区的共享组件（QuestionAnswer）在做题页内的 Bright 覆盖。 */
 .student-paper-shell .canonical-prompt { color: var(--c-ink); font-family: inherit; font-weight: 700; }
@@ -466,15 +489,14 @@
 }
 
 @media (max-width: 560px) {
-  .app-shell { width: calc(100% - 24px); margin-top: 16px; }
-  .student-paper-header .ui-header-actions { display: none; }
-  .student-shell { width: calc(100% - 24px); margin-top: 16px; }
+  .app-shell { width: calc(100% - 24px); margin-top: 14px; }
+  .student-shell { width: calc(100% - 24px); margin-top: 14px; }
   .student-header .route-back-button { padding-inline: 10px; }
   .today-queue-row {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
+    gap: 10px;
     padding: 16px;
   }
   .today-queue-index { align-self: flex-start; }
@@ -489,7 +511,8 @@
   .paper-question-progress-item { width: 44px; height: 44px; }
   .student-feedback { margin-inline: 18px; }
   .student-paper-panel > .evaluation-evidence { margin-inline: 18px; }
-  .student-auto-advance { margin-inline: 18px; }
+  .student-auto-advance { margin-inline: 18px; flex-direction: column; align-items: stretch; }
+  .student-auto-advance button { width: 100%; }
 }
 
 /* 练习区与今日队列刻意分开：作业指派还不存在时，已发布试卷是自助目录而不是待办。 */

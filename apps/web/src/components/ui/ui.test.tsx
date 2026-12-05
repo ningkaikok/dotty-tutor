@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it } from "vitest";
-import { Button, TextField, Notice } from "./index";
+import { afterEach, expect, it, vi } from "vitest";
+import { Button, Dialog, TextField, Notice } from "./index";
 afterEach(cleanup);
 it("user Given a busy save When activating it with keyboard Then it stays disabled and announces progress", async () => {
   render(<Button busy>保存课程</Button>);
@@ -24,4 +24,16 @@ it("user Given an invalid field When navigating by keyboard Then its label error
 it("user Given a request failure When feedback appears Then it is announced as an alert", () => {
   render(<Notice tone="danger">读取失败，请重试</Notice>);
   expect(screen.getByRole("alert")).toHaveTextContent("读取失败，请重试");
+});
+it("user Given an open dialog When clicking the backdrop Then it requests close once", () => {
+  const onClose = vi.fn();
+  const { container } = render(
+    <Dialog open onClose={onClose} title="确认操作">
+      <p>内容</p>
+    </Dialog>,
+  );
+  const dialog = container.querySelector("dialog");
+  expect(dialog).not.toBeNull();
+  fireEvent.click(dialog!);
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

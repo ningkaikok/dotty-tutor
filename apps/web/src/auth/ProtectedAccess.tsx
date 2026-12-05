@@ -107,13 +107,13 @@ export function ProtectedAccess({ children }: { children: ReactNode }) {
   };
 
   if (state === "checking") return <main className="center-state"><span>正在检查登录状态…</span></main>;
-  if (state === "failed") return <main className="center-state"><p role="alert">{error}</p><button onClick={() => location.reload()}>重试</button></main>;
+  if (state === "failed") return <main className="center-state"><p role="alert" className="error-text">{error}</p><button type="button" className="ui-button ui-button-primary" onClick={() => location.reload()}>重试</button></main>;
   if (state === "login") return (
     <main className="center-state">
-      <section className="panel" style={{ width: "min(100%, 30rem)", padding: "2rem", textAlign: "left" }}>
+      <section className="panel auth-panel">
         <h1>登录 Dotty Tutor</h1>
-        <p>学生使用教师签发的一次性邀请；教师使用本机配置的引导凭证。</p>
-        <div role="group" aria-label="登录角色">
+        <p className="muted">学生使用教师签发的一次性邀请；教师使用本机配置的引导凭证。</p>
+        <div role="group" aria-label="登录角色" className="auth-role-switch">
           <button type="button" aria-pressed={loginRole === "teacher"} onClick={() => setLoginRole("teacher")}>教师</button>
           <button type="button" aria-pressed={loginRole === "student"} onClick={() => setLoginRole("student")}>学生</button>
         </div>
@@ -128,9 +128,9 @@ export function ProtectedAccess({ children }: { children: ReactNode }) {
               onChange={(event) => loginRole === "teacher" ? setCredential(event.target.value) : setInviteToken(event.target.value)}
             />
           </label>
-          <button disabled={busy}>{busy ? "正在登录…" : "登录"}</button>
+          <button className="ui-button ui-button-primary auth-submit" disabled={busy}>{busy ? "正在登录…" : "登录"}</button>
         </form>
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert" className="error-text">{error}</p>}
       </section>
     </main>
   );
@@ -138,18 +138,18 @@ export function ProtectedAccess({ children }: { children: ReactNode }) {
   return (
     <>
       {state === "ready" && <div className="auth-session-bar">
-        <span>{session?.role === "teacher" ? "教师会话" : `学生 ${session?.learnerId ?? ""}`}</span>
+        <span className="auth-session-user">{session?.role === "teacher" ? "教师会话" : `学生 ${session?.learnerId ?? ""}`}</span>
         {session?.role === "teacher" && <details>
           <summary>签发学生邀请</summary>
           <form onSubmit={createInvite}>
             <label>学生 ID <input required maxLength={128} value={learnerId} onChange={(event) => setLearnerId(event.target.value)} /></label>
-            <button>生成 24 小时邀请</button>
+            <button className="ui-button ui-button-primary">生成 24 小时邀请</button>
           </form>
           {issuedInvite && <p>请安全交给该学生（仅显示一次）：<code>{issuedInvite}</code></p>}
         </details>}
-        <button onClick={() => void logout()}>退出登录</button>
+        <button type="button" className="ui-button ui-button-quiet" onClick={() => void logout()}>退出登录</button>
       </div>}
-      {error && state === "ready" && <p role="alert">{error}</p>}
+      {error && state === "ready" && <p role="alert" className="error-text">{error}</p>}
       {state === "demo" || state === "ready" ? children : null}
     </>
   );

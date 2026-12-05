@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from "react";
 import { Button } from "./Button";
 import { classes } from "./classes";
 
@@ -26,16 +26,22 @@ export function Dialog({ open, onClose, title, description, children, actions, c
     if (!open && dialog.open) dialog.close();
   }, [open]);
   useEffect(() => { const dialog = ref.current; return () => { if (dialog?.open) dialog.close(); }; }, []);
+
+  const handleBackdropClick = (event: MouseEvent<HTMLDialogElement>) => {
+    if (event.target === event.currentTarget && open) onClose();
+  };
+
   return (
     <dialog
       ref={ref}
       className={classes("ui-dialog", className)}
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
+      onClick={handleBackdropClick}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
-      onClose={onClose}
+      onClose={() => { if (open) onClose(); }}
     >
-      <header><h2 id={titleId}>{title}</h2>{closeButton && <Button autoFocus onClick={onClose}>关闭</Button>}</header>
+      <header><h2 id={titleId}>{title}</h2>{closeButton && <Button autoFocus variant="quiet" onClick={onClose}>关闭</Button>}</header>
       {description && <p id={descriptionId} className="ui-dialog-description">{description}</p>}
       {children && <div className="ui-dialog-body">{children}</div>}
       {actions && <footer className="ui-actions">{actions}</footer>}
