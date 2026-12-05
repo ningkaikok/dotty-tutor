@@ -64,6 +64,14 @@ def job_is_tombstoned(connection: Connection, job_id: str) -> bool:
     return exact_id_is_tombstoned(connection, job_id, "jobIds")
 
 
+def tombstoned_job_ids(connection: Connection) -> set[str]:
+    """Load all tombstoned job IDs once per query batch to avoid N+1 manifest scans."""
+    retired: set[str] = set()
+    for snapshot in active_cleanup_snapshots(connection):
+        retired.update(tombstoned_ids(snapshot, "jobIds"))
+    return retired
+
+
 def payload_targets_tombstoned_output(payload: dict[str, Any], marker: dict[str, Any] | None) -> bool:
     def visit(value: Any) -> bool:
         if isinstance(value, dict):

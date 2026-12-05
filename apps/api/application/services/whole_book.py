@@ -198,7 +198,8 @@ class WholeBookService:
     def get_run(self, run_id: str) -> WholeBookRunView:
         run = self._require_run(run_id)
         payload = run["payload"]
-        views = [self._batch_progress(payload, batch) for batch in payload["batches"]]
+        prefetch = self._prefetch_batch_state(payload)
+        views = [self._batch_progress(payload, batch, prefetch=prefetch) for batch in payload["batches"]]
         completed = [item for item in views if item.status in {"published", "completed"}]
         completed_pages = sum(int(item.pageEnd) - int(item.pageStart) + 1 for item in completed)
         current = next((item for item in views if item.status not in {"published", "completed"}), None)
@@ -341,8 +342,66 @@ class WholeBookService:
         except Exception:
             return False, "无法校验教材原件；整本任务等待原件恢复或人工检查。"
 
-    def _batch_progress(self, run_payload: dict[str, Any], batch: dict[str, Any]) -> WholeBookBatchView:
-        source_job = self.jobs.get_by_idempotency_key(self._source_job_key(run_payload, batch))
+    def _prefetch_batch_state(self, run_payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Batch-load jobs, plans, and courseware docs for all batches to avoid N+1 SQL."""
+        batches = run_payload.get("batches") or []
+        source_keys = [self._source_job_key(run_payload, batch) for batch in batches]
+        get_by_keys = getattr(self.jobs, "get_by_idempotency_keys", None)
+        if not callable(get_by_keys):
+            return {}
+        raw_source_jobs = get_by_keys(source_keys)
+        if not isinstance(raw_source_jobs, dict):
+            return {}
+        source_jobs: dict[str, Any] = raw_source_jobs
+        chapter_ids: list[str] = []
+        plan_job_ids: list[str] = []
+        for job in source_jobs.values():
+            if not isinstance(job, dict) or job.get("status") in {"queued", "running", "failed", "cancelled"}:
+                continue
+            raw_result = job.get("result")
+            result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
+            raw_chapters = result.get("chapters")
+            chapters = raw_chapters if isinstance(raw_chapters, list) else []
+            if chapters and isinstance(chapters[0], dict) and chapters[0].get("chapterId"):
+                chapter_ids.append(str(chapters[0]["chapterId"]))
+            if result.get("planJobId"):
+                plan_job_ids.append(str(result["planJobId"]))
+        get_by_ids = getattr(self.jobs, "get_jobs_by_ids", None)
+        raw_jobs_by_id = get_by_ids(plan_job_ids) if callable(get_by_ids) else None
+        jobs_by_id: dict[str, Any] = raw_jobs_by_id if isinstance(raw_jobs_by_id, dict) else {}
+        load_records = getattr(self.courseware.store, "load_records", None)
+        records_by_id: dict[str, Any] = {}
+        if callable(load_records) and chapter_ids:
+            raw_plans = load_records([f"plan:{cid}" for cid in chapter_ids])
+            if isinstance(raw_plans, dict):
+                records_by_id.update(raw_plans)
+            doc_ids = [
+                f"document:{cw_id}"
+                for cid in chapter_ids
+                for cw_id in (records_by_id.get(f"plan:{cid}") or {}).get("coursewareIds", [])
+            ]
+            if doc_ids:
+                raw_docs = load_records(doc_ids)
+                if isinstance(raw_docs, dict):
+                    records_by_id.update(raw_docs)
+        return {
+            "source_jobs": source_jobs,
+            "jobs_by_id": jobs_by_id,
+            "records_by_id": records_by_id,
+        }
+
+    def _batch_progress(
+        self,
+        run_payload: dict[str, Any],
+        batch: dict[str, Any],
+        *,
+        prefetch: dict[str, dict[str, Any]] | None = None,
+    ) -> WholeBookBatchView:
+        source_key = self._source_job_key(run_payload, batch)
+        if prefetch and "source_jobs" in prefetch:
+            source_job = prefetch["source_jobs"].get(source_key)
+        else:
+            source_job = self.jobs.get_by_idempotency_key(source_key)
         base: dict[str, Any] = {
             "batchIndex": int(batch["batchIndex"]),
             "title": batch["title"],
@@ -370,8 +429,17 @@ class WholeBookService:
             return view("needs_attention", "原页准备任务已完成，但没有教材章节结果。", {"code": "missing_chapter", "message": "请检查教材来源任务。"})
         base["chapterId"] = chapter_id
         plan_job_id = str(result.get("planJobId") or "")
-        plan = self.courseware.store.load_plan(chapter_id)
-        plan_job = self.jobs.get_job(plan_job_id) if plan_job_id else None
+        if prefetch and "records_by_id" in prefetch:
+            plan = prefetch["records_by_id"].get(f"plan:{chapter_id}")
+        else:
+            plan = self.courseware.store.load_plan(chapter_id)
+        if plan_job_id:
+            if prefetch and "jobs_by_id" in prefetch:
+                plan_job = prefetch["jobs_by_id"].get(plan_job_id)
+            else:
+                plan_job = self.jobs.get_job(plan_job_id)
+        else:
+            plan_job = None
         if plan_job and plan_job["status"] in {"queued", "running"}:
             return view("planning", plan_job.get("message") or "正在规划本批教材原页。")
         if plan_job and plan_job["status"] in {"failed", "cancelled"}:
@@ -392,7 +460,10 @@ class WholeBookService:
         if not courseware_ids:
             return view("needs_attention", "本批规划没有可用课时。", {"code": "missing_courseware", "message": "请检查课时规划。"})
         base["coursewareIds"] = courseware_ids
-        documents = [self.courseware.store.load_document(item) for item in courseware_ids]
+        if prefetch and "records_by_id" in prefetch:
+            documents = [prefetch["records_by_id"].get(f"document:{item}") for item in courseware_ids]
+        else:
+            documents = [self.courseware.store.load_document(item) for item in courseware_ids]
         if any(doc is None for doc in documents):
             return view("needs_attention", "本批课时记录暂不可用。", {"code": "missing_document", "message": "请检查课件记录。"})
         live_documents = [doc for doc in documents if doc]
