@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import os
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from threading import Event
 from typing import Any, Callable, Mapping
@@ -146,16 +148,20 @@ class JobWorker:
         worker_id: str | None = None,
         lease_seconds: float = 60.0,
         poll_interval: float = 1.0,
+        concurrency: int = 1,
     ) -> None:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds 必须大于 0")
         if poll_interval < 0:
             raise ValueError("poll_interval 不能小于 0")
+        if concurrency < 1:
+            raise ValueError("concurrency 必须大于等于 1")
         self.store = store
         self.registry = registry
         self.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:12]}"
         self.lease_seconds = lease_seconds
         self.poll_interval = poll_interval
+        self.concurrency = concurrency
 
     @staticmethod
     def _error_payload(error: Exception, *, retryable: bool, code: str | None = None) -> dict[str, Any]:
@@ -356,12 +362,32 @@ class JobWorker:
                     error=str(error)[:300],
                 )
 
-    def run_forever(self, *, stop_event: Event | None = None) -> None:
-        """轮询直到 stop_event 被设置；默认可被 SIGTERM/KeyboardInterrupt 结束。"""
-        stop_event = stop_event or Event()
+    def _run_loop(self, stop_event: Event) -> None:
         while not stop_event.is_set():
             if self.run_once() is None:
                 stop_event.wait(self.poll_interval)
+
+    def run_forever(self, *, stop_event: Event | None = None) -> None:
+        """轮询直到 stop_event 被设置；concurrency > 1 时通过独立租约并行消费任务。"""
+        stop_event = stop_event or Event()
+        if self.concurrency <= 1:
+            self._run_loop(stop_event)
+            return
+        workers = [
+            JobWorker(
+                self.store,
+                self.registry,
+                worker_id=f"{self.worker_id}-w{index + 1}",
+                lease_seconds=self.lease_seconds,
+                poll_interval=self.poll_interval,
+                concurrency=1,
+            )
+            for index in range(self.concurrency)
+        ]
+        with ThreadPoolExecutor(max_workers=self.concurrency, thread_name_prefix="dotty-worker") as pool:
+            futures = [pool.submit(worker._run_loop, stop_event) for worker in workers]
+            for future in futures:
+                future.result()
 
 
 def load_registry(spec: str | None) -> TaskRegistry:
@@ -381,11 +407,13 @@ def main(argv: list[str] | None = None) -> None:
     """命令行入口：``python -m application.job_worker``。"""
     import argparse
 
+    default_concurrency = max(1, int(os.getenv("DOTTY_WORKER_CONCURRENCY", "1")))
     parser = argparse.ArgumentParser(description="Run Dotty background jobs")
     parser.add_argument("--database-url", default=None)
     parser.add_argument("--worker-id", default=None)
     parser.add_argument("--lease-seconds", type=float, default=60.0)
     parser.add_argument("--poll-interval", type=float, default=1.0)
+    parser.add_argument("--concurrency", type=int, default=default_concurrency)
     parser.add_argument("--once", action="store_true", help="process at most one job")
     parser.add_argument("--registry", help="module:attribute containing a TaskRegistry")
     args = parser.parse_args(argv)
@@ -398,6 +426,7 @@ def main(argv: list[str] | None = None) -> None:
             worker_id=args.worker_id,
             lease_seconds=args.lease_seconds,
             poll_interval=args.poll_interval,
+            concurrency=args.concurrency,
         )
         if args.once:
             worker.run_once()

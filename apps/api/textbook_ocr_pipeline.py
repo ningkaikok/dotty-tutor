@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -332,16 +333,26 @@ def resolve_routed_ocr_source(
             runtime, "render_page_image", None
         )
         if not span_run.get("imageUrls") and callable(render_page):
+            render_fn = render_page
             rendered_urls: list[str] = []
-            for route in group:
-                if not has_visual_hint(route.get("text", "")):
-                    continue
-                rendered = render_page(
-                    source_path, route["pageNumber"], asset_dir, asset_url_prefix
-                )
+            visual_routes = [route for route in group if has_visual_hint(route.get("text", ""))]
+            if len(visual_routes) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(visual_routes))) as pool:
+                    rendered_items = list(
+                        pool.map(
+                            lambda r: (r["pageNumber"], render_fn(source_path, r["pageNumber"], asset_dir, asset_url_prefix)),
+                            visual_routes,
+                        )
+                    )
+            else:
+                rendered_items = [
+                    (r["pageNumber"], render_fn(source_path, r["pageNumber"], asset_dir, asset_url_prefix))
+                    for r in visual_routes
+                ]
+            for page_number, rendered in rendered_items:
                 if rendered:
                     reference, url = rendered
-                    markdown = _inject_page_render(markdown, route["pageNumber"], reference)
+                    markdown = _inject_page_render(markdown, page_number, reference)
                     rendered_urls.append(url)
             if rendered_urls:
                 span_run["imageUrls"] = rendered_urls

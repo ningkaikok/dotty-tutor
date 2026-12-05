@@ -237,7 +237,7 @@ class VoiceTutorService:
 
         generation = claim["generation"]
         try:
-            session = self.store.get(session_id, token_hash, learner_id=learner_id)
+            session = claim.get("session") or self.store.get(session_id, token_hash, learner_id=learner_id)
             context = self._session_context(session)
             prompt = self._prompt(
                 context=context,

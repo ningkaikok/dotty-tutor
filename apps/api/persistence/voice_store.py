@@ -112,7 +112,8 @@ class VoiceStore(DatabaseStore):
             connection.execute(update(voice_sessions).where(
                 voice_sessions.c.session_id == session_id, voice_sessions.c.generation == expected_generation,
             ).values(generation=next_generation, active_turn_id=turn_id, updated_at=current))
-        return {"generation": next_generation, "confirmedTranscript": confirmed, "turns": turns}
+            claimed_session = {**self._public_row(row), "generation": next_generation, "active": True}
+        return {"generation": next_generation, "confirmedTranscript": confirmed, "turns": turns, "session": claimed_session}
 
     def complete_response(
         self, session_id: str, capability_hash: str, *, learner_id: str,

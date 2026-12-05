@@ -103,7 +103,7 @@ app.state.background_job_store = background_job_store
 app.include_router(build_auth_router(session_store=auth_session_store))
 app.include_router(build_dependency_preflight_router())
 quality_review_store = QualityReviewStore(engine=store.engine, data_root=str(store.root))
-lesson_media_store = LessonMediaStore(database_url=store.database_url, data_root=str(store.root))
+lesson_media_store = LessonMediaStore(engine=store.engine, data_root=str(store.root))
 courseware_store = CoursewareStore(engine=store.engine)
 quality_review_service = QualityReviewService(
     quality_review_store,
@@ -208,7 +208,7 @@ lesson_media_service = LessonMediaService(
     speech_runtime=TtsRuntime(),
 )
 app.include_router(build_lesson_media_router(lesson_media_service))
-voice_store = VoiceStore(database_url=store.database_url, data_root=str(store.root))
+voice_store = VoiceStore(engine=store.engine, data_root=str(store.root))
 voice_service = VoiceTutorService(
     store=voice_store,
     chapter_service=chapter_course_service,
