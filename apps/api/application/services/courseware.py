@@ -12,7 +12,7 @@ import json
 import re
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from application.job_worker import JobCancelled, JobExecutionContext, TerminalJobError
@@ -52,6 +52,14 @@ from infrastructure.runtime.model_runtime import ModelRuntime, ModelSelection
 from infrastructure.runtime.model_runtime import runtime as generation_runtime
 from persistence.courseware_store import CoursewareStore
 from prompts import CATALOG, PromptTemplate
+
+_WHOLE_BOOK_AUDIT_KEYS = (
+    "wholeBookPageDispositions",
+    "wholeBookPageBudget",
+    "wholeBookSourceRevisionId",
+    "wholeBookSourceFileSha256",
+    "wholeBookGeneratedPageCount",
+)
 
 
 class CoursewareService:
@@ -147,9 +155,8 @@ class CoursewareService:
     @staticmethod
     def _verified_whole_book_skip_pages(record: dict[str, Any], source: dict[str, Any]) -> set[int]:
         """Return skip pages only from a disposition ledger bound to this source revision and file hash."""
-        audit: dict[str, Any] = (
-            record["generationAudit"] if isinstance(record.get("generationAudit"), dict) else {}
-        )
+        raw_audit = record.get("generationAudit")
+        audit: dict[str, Any] = raw_audit if isinstance(raw_audit, dict) else {}
         if (audit.get("wholeBookSourceRevisionId") != source.get("sourceRevisionId")
                 or audit.get("wholeBookSourceFileSha256") != source.get("sourceFileSha256")):
             return set()
@@ -170,6 +177,64 @@ class CoursewareService:
             and item.get("disposition") == "skipped"
             and type(item.get("page")) is int
             and int(item["page"]) in source_pages
+        }
+
+    def _record_selected_pages(
+        self,
+        record: dict[str, Any],
+        source: dict[str, Any],
+        page_start: int | None = None,
+        page_end: int | None = None,
+    ) -> tuple[set[int], list[dict[str, Any]]]:
+        skipped_pages = self._verified_whole_book_skip_pages(record, source)
+        start = page_start if page_start is not None else int(record["pageStart"])
+        end = page_end if page_end is not None else int(record["pageEnd"])
+        return skipped_pages, self._selected_pages(source, start, end, allowed_skip_pages=skipped_pages)
+
+    @contextmanager
+    def _locked_document_tx(self, courseware_id: str, *, lock_held: bool = False):
+        initial = self.store.load_document(courseware_id)
+        if not initial:
+            raise LookupError("课件不存在")
+        chapter_id = str(initial["chapterId"])
+        with nullcontext() if lock_held else self.chapters.store.chapter_lock(chapter_id):
+            with self.store.atomic() as connection:
+                yield chapter_id, connection
+
+    def _save_document_record(
+        self,
+        chapter_id: str,
+        courseware_id: str,
+        source_revision_id: str,
+        payload: dict[str, Any],
+        *,
+        status: str,
+        expected_version: int,
+        connection: Any = None,
+        deleted_at: float | None = None,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {}
+        if connection is not None:
+            kwargs["connection"] = connection
+        if deleted_at is not None:
+            kwargs["deleted_at"] = deleted_at
+        return self.store.save_record(
+            record_id=f"document:{courseware_id}", record_type="document",
+            chapter_id=chapter_id, courseware_id=courseware_id,
+            source_revision_id=source_revision_id, payload=payload,
+            status=status, expected_version=expected_version, **kwargs,
+        )
+
+    @staticmethod
+    def _whole_book_audit_fields(
+        dispositions: list[dict[str, Any]], *, page_budget: int, source: dict[str, Any], generated_page_count: int,
+    ) -> dict[str, Any]:
+        return {
+            "wholeBookPageDispositions": json.dumps(dispositions, ensure_ascii=False, separators=(",", ":")),
+            "wholeBookPageBudget": page_budget,
+            "wholeBookSourceRevisionId": str(source["sourceRevisionId"]),
+            "wholeBookSourceFileSha256": str(source.get("sourceFileSha256") or ""),
+            "wholeBookGeneratedPageCount": generated_page_count,
         }
 
     @staticmethod
@@ -242,13 +307,10 @@ class CoursewareService:
         if page is None:
             raise ValueError(f"来源引用第 {ref.page} 页不在当前课件范围")
         sentence_ids = {str(item.get("sentenceId")) for item in page.get("sentences", [])}
-        region_by_id = {
-            str(item.get("regionId")): item for item in page.get("regions", [])
-            if item.get("regionId")
-        }
+        region_ids = {str(item.get("regionId")) for item in page.get("regions", []) if item.get("regionId")}
         if any(item not in sentence_ids for item in ref.sentenceIds):
             raise ValueError("来源引用包含不存在的 sentenceId")
-        if any(item not in region_by_id for item in ref.regionIds):
+        if any(item not in region_ids for item in ref.regionIds):
             raise ValueError("来源引用包含不存在的 regionId")
         if ref.assetId:
             source_page_asset = (
@@ -256,10 +318,7 @@ class CoursewareService:
                 and ref.assetId == f"source-page-{str(source.get('sourceRevisionId'))[:12]}-{ref.page}"
             )
             generated_ids = {item["assetId"] for item in cls._source_assets(source, [page])}
-            page_asset_ids = {
-                str(region.get("assetId")) for region in (page or {}).get("regions", [])
-                if region.get("assetId")
-            }
+            page_asset_ids = {str(region.get("assetId")) for region in page.get("regions", []) if region.get("assetId")}
             if not source_page_asset and ref.assetId not in page_asset_ids | generated_ids:
                 raise ValueError("来源引用包含当前冻结来源中不存在的 assetId")
 
@@ -278,6 +337,28 @@ class CoursewareService:
                 cls._validate_refs(child, source, pages)
         elif hasattr(value, "model_dump"):
             cls._validate_refs(value.model_dump(), source, pages)
+
+    def _validate_plan_output_refs(
+        self,
+        objectives: list[Any],
+        sessions: list[Any],
+        coverage_map: dict[str, Any],
+        source: dict[str, Any],
+        pages: list[dict[str, Any]],
+        *,
+        missing_objective_error: str,
+    ) -> None:
+        objective_ids = {item.objectiveId for item in objectives}
+        for objective in objectives:
+            self._validate_refs(objective.sourceRefs, source, pages)
+        for session in sessions:
+            for section in session.sections:
+                for page in section.pages:
+                    if not set(page.objectiveIds).issubset(objective_ids):
+                        raise ValueError(missing_objective_error)
+                    self._validate_refs(page.sourceRefs, source, pages)
+        for refs in coverage_map.values():
+            self._validate_refs(refs, source, pages)
 
     def _prompt(self, prompt_id: str) -> PromptTemplate:
         templates = self.prompt_store.active_templates() if self.prompt_store else CATALOG
@@ -405,13 +486,13 @@ class CoursewareService:
     ) -> dict[str, Any]:
         profile = self.profiles.get(request.subject)
         template = self._prompt(profile.plan_prompt_id)
-        if whole_book:
-            request_fingerprint = {"request": request.model_dump(mode="json"), "wholeBook": whole_book}
-            request_hash_source = json.dumps(
-                request_fingerprint, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        request_hash_source = (
+            json.dumps(
+                {"request": request.model_dump(mode="json"), "wholeBook": whole_book},
+                sort_keys=True, ensure_ascii=False, separators=(",", ":"),
             )
-        else:
-            request_hash_source = request.model_dump_json()
+            if whole_book else request.model_dump_json()
+        )
         request_hash = hashlib.sha256(request_hash_source.encode()).hexdigest()
         command_key = (idempotency_key or request_hash).strip()[:128]
         job_key = f"courseware-plan:{chapter_id}:{command_key}"
@@ -431,8 +512,7 @@ class CoursewareService:
                 if len(pages) > 30:
                     raise ValueError("一次规划最多选择 30 个物理页；请按教学范围拆分课时")
                 source_json = self._source_view(source, pages)
-                serialized_source = json.dumps(source_json, ensure_ascii=False, separators=(",", ":"))
-                if len(serialized_source) > 80_000:
+                if len(json.dumps(source_json, ensure_ascii=False, separators=(",", ":"))) > 80_000:
                     raise ValueError("所选来源范围过长，请选择更小的完整教学范围")
                 existing = self.store.load_plan(chapter_id, lock=True)
                 retained_batches = (
@@ -440,10 +520,8 @@ class CoursewareService:
                     if request.supplement else []
                 )
                 existing_version = int(existing.get("recordVersion", 0)) if existing else 0
-                existing_plan_version = int(existing.get("planVersion", 0)) if existing else 0
-                next_plan_version = existing_plan_version + 1
+                next_plan_version = (int(existing.get("planVersion", 0)) if existing else 0) + 1
                 next_record_version = existing_version + 1
-                runtime_snapshot = current_job_runtime_snapshot()
                 job_id = uuid.uuid4().hex
                 payload = {
                     "chapterId": chapter_id, "chapterVersion": int(chapter["recordVersion"]),
@@ -452,7 +530,7 @@ class CoursewareService:
                     "audience": request.audience, "languagePolicy": request.languagePolicy,
                     "durationMinutes": request.durationMinutes, "requestedObjectives": request.objectives,
                     "expectedPlanRecordVersion": next_record_version, "planVersion": next_plan_version,
-                    "runtimeSnapshot": runtime_snapshot,
+                    "runtimeSnapshot": current_job_runtime_snapshot(),
                     "autoGeneratePages": request.autoGeneratePages,
                     "autoPublish": request.autoPublish,
                     **({"wholeBook": {
@@ -464,8 +542,7 @@ class CoursewareService:
                 }
                 previous_job = self.jobs.get_by_idempotency_key(job_key, connection=connection, lock=True)
                 if previous_job:
-                    previous_payload = previous_job.get("payload") or {}
-                    if previous_payload.get("requestHash") != request_hash:
+                    if (previous_job.get("payload") or {}).get("requestHash") != request_hash:
                         raise ValueError("幂等键已用于不同课件规划请求")
                     current_plan = self.store.load_plan(chapter_id)
                     if current_plan and current_plan.get("generationJobId") == previous_job["jobId"]:
@@ -544,16 +621,11 @@ class CoursewareService:
         )
         existing_plan = self.store.load_plan(str(payload["chapterId"]))
         if (existing_plan and existing_plan.get("generationJobId") == context.job_id
-                and existing_plan.get("generationStatus") == "completed"
-                and existing_plan.get("status") in {"awaiting_confirmation", "approved"}):
-            return self._finish_plan_generation(payload, existing_plan, cancellation_check, context)
-        if (payload.get("wholeBook") and existing_plan
-                and existing_plan.get("generationJobId") == context.job_id
-                and existing_plan.get("generationStatus") == "completed"
-                and existing_plan.get("status") == "draft"
-                and self._whole_book_dispositions(existing_plan)):
-            return {"chapterId": payload["chapterId"], "planVersion": existing_plan["planVersion"],
-                    "status": "completed_non_instructional"}
+                and existing_plan.get("generationStatus") == "completed"):
+            if existing_plan.get("status") in {"awaiting_confirmation", "approved"}:
+                return self._finish_plan_generation(payload, existing_plan, cancellation_check, context)
+            if payload.get("wholeBook") and existing_plan.get("status") == "draft" and self._whole_book_dispositions(existing_plan):
+                return {"chapterId": payload["chapterId"], "planVersion": existing_plan["planVersion"], "status": "completed_non_instructional"}
         if cancellation_check():
             raise JobCancelled()
         source_view = {"sourceRevisionId": current_source["sourceRevisionId"], "pages": payload["sourcePages"]}
@@ -566,7 +638,8 @@ class CoursewareService:
             objectives=json.dumps(payload["requestedObjectives"], ensure_ascii=False),
             source=json.dumps(source_view, ensure_ascii=False),
         )
-        whole_book = payload.get("wholeBook") if isinstance(payload.get("wholeBook"), dict) else None
+        raw_whole_book = payload.get("wholeBook")
+        whole_book = raw_whole_book if isinstance(raw_whole_book, dict) else None
         whole_book_page_budget = int(whole_book["pageBudget"]) if whole_book else 45
         if whole_book:
             prompt += (
@@ -576,7 +649,7 @@ class CoursewareService:
                 "or index/glossary; provide its matching reason code and a short explanation. Do not skip an instructional "
                 "page to save space. If the entire batch contains only those non-instructional pages, return empty "
                 "objectives, sessions, and coverageMap with all pages explicitly skipped. Keep authored session pages "
-                f"within the fixed budget of {int(whole_book['pageBudget'])}.\n"
+                f"within the fixed budget of {whole_book_page_budget}.\n"
             )
         plan_output_model = WholeBookPlanDraftOutput if whole_book else CoursewarePlanDraftOutput
         schema = generation_schema(plan_output_model, source=current_source, pages=pages,
@@ -606,20 +679,32 @@ class CoursewareService:
                 )
         if parsed is None:
             raise ValueError("教学规划没有目标、课时或可用来源覆盖")
-        for objective in parsed.objectives:
-            self._validate_refs(objective.sourceRefs, current_source, pages)
-        for session in parsed.sessions:
-            for section in session.sections:
-                for page in section.pages:
-                    if not set(page.objectiveIds).issubset({item.objectiveId for item in parsed.objectives}):
-                        raise ValueError("规划页面引用了不存在的教学目标")
-                    self._validate_refs(page.sourceRefs, current_source, pages)
-        for refs in parsed.coverageMap.values():
-            self._validate_refs(refs, current_source, pages)
+        self._validate_plan_output_refs(
+            parsed.objectives, parsed.sessions, parsed.coverageMap, current_source, pages,
+            missing_objective_error="规划页面引用了不存在的教学目标",
+        )
         current_plan = self.store.load_plan(str(payload["chapterId"]))
         if current_plan is None:
             raise TerminalJobError("课件规划草稿不存在")
         audit = self._runtime_audit(run, payload["frozenTemplate"])
+        if whole_book_output:
+            audit.update(self._whole_book_audit_fields(
+                dispositions, page_budget=whole_book_page_budget, source=current_source,
+                generated_page_count=sum(
+                    len(section.get("pages", []))
+                    for session in draft.get("sessions", [])
+                    for section in session.get("sections", [])
+                ),
+            ))
+        audit.update({
+            "timingDerivedFromPages": True,
+            "minimumTimingAdjusted": any(
+                sum(int(page.get("estimatedMinutes", 0)) for section in session.get("sections", []) for page in section.get("pages", [])) < 10
+                for session in draft.get("sessions", [])
+            ),
+            "automaticGeneration": bool(payload.get("autoGeneratePages")),
+            "automaticPublication": bool(payload.get("autoPublish")),
+        })
         result = {
             **current_plan,
             "objectives": [item.model_dump() for item in parsed.objectives],
@@ -631,25 +716,6 @@ class CoursewareService:
             "generationAudit": audit,
             "updatedAt": time.time(),
         }
-        if whole_book_output:
-            audit["wholeBookPageDispositions"] = json.dumps(
-                dispositions, ensure_ascii=False, separators=(",", ":"),
-            )
-            audit["wholeBookPageBudget"] = whole_book_page_budget
-            audit["wholeBookSourceRevisionId"] = str(current_source["sourceRevisionId"])
-            audit["wholeBookSourceFileSha256"] = str(current_source.get("sourceFileSha256") or "")
-            audit["wholeBookGeneratedPageCount"] = sum(
-                len(section.get("pages", []))
-                for session in draft.get("sessions", [])
-                for section in session.get("sections", [])
-            )
-        result["generationAudit"]["timingDerivedFromPages"] = True
-        result["generationAudit"]["minimumTimingAdjusted"] = any(
-            sum(int(page.get("estimatedMinutes", 0)) for section in session.get("sections", []) for page in section.get("pages", [])) < 10
-            for session in draft.get("sessions", [])
-        )
-        result["generationAudit"]["automaticGeneration"] = bool(payload.get("autoGeneratePages"))
-        result["generationAudit"]["automaticPublication"] = bool(payload.get("autoPublish"))
         validated = CoursewarePlan.model_validate(result).model_dump()
         saved = self.store.checkpoint_plan(
             context=context,
@@ -681,9 +747,7 @@ class CoursewareService:
         if page.get("flags"):
             return False
         if reason == "blank_page":
-            if text:
-                return False
-            return self._source_page_is_visually_blank(chapter_id, source, int(page["page"]))
+            return not text and self._source_page_is_visually_blank(chapter_id, source, int(page["page"]))
         if reason == "table_of_contents":
             return bool(re.search(r"^(目录|table\s+of\s+contents|contents)\b", first_lines, re.I))
         if reason == "copyright_or_legal":
@@ -714,19 +778,13 @@ class CoursewareService:
             )
 
             upload_id = source.get("uploadId")
-            if not upload_id:
-                return False
-            upload = self.chapters.store.load_job(str(upload_id))
-            if not upload:
-                return False
-            original_pdf = source_file(self.chapters.store, upload)
+            upload = self.chapters.store.load_job(str(upload_id)) if upload_id else None
+            original_pdf = source_file(self.chapters.store, upload) if upload else None
             if (original_pdf is None or not source.get("sourceFileSha256")
                     or file_hash(original_pdf) != source["sourceFileSha256"]):
                 return False
             pdf_pages = PdfReader(original_pdf).pages
-            if page_number < 1 or page_number > len(pdf_pages):
-                return False
-            if (pdf_pages[page_number - 1].extract_text() or "").strip():
+            if page_number < 1 or page_number > len(pdf_pages) or (pdf_pages[page_number - 1].extract_text() or "").strip():
                 return False
 
             preview = ChapterSourcePreview(self.chapters.store).get(
@@ -734,8 +792,7 @@ class CoursewareService:
             )
             with Image.open(preview) as raster:
                 gray = raster.convert("L")
-                histogram = gray.histogram()
-                if sum(histogram[:246]) < 8:
+                if sum(gray.histogram()[:246]) < 8:
                     return True
                 ink = gray.point([255 if value < 246 else 0 for value in range(256)]).tobytes()
                 width, height = gray.size
@@ -753,8 +810,7 @@ class CoursewareService:
                     cluster_size += 1
                     if cluster_size >= 8:
                         return False
-                    x = current % width
-                    y = current // width
+                    x, y = current % width, current // width
                     for neighbor_y in range(max(0, y - 1), min(height, y + 2)):
                         row = neighbor_y * width
                         for neighbor_x in range(max(0, x - 1), min(width, x + 2)):
@@ -782,23 +838,16 @@ class CoursewareService:
         by_page = {int(item["page"]): item for item in dispositions}
         if len(by_page) != len(dispositions) or set(by_page) != expected:
             raise ValueError("整本规划必须为本批每个原PDF页码提供且只提供一条处理记录")
-        outlines = [
-            page
-            for session in output.sessions
-            for section in session.sections
-            for page in section.pages
-        ]
+        outlines = [page for session in output.sessions for section in session.sections for page in section.pages]
         if len(outlines) > page_budget:
             raise ValueError(f"本批规划超过 {page_budget} 个课件页面的制作预算，请缩小或复核原页范围")
         covered = {number for number, item in by_page.items() if item["disposition"] == "covered"}
-        referenced: set[int] = set()
-        for outline in outlines:
-            referenced.update(int(ref.page) for ref in outline.sourceRefs)
-        all_cited: set[int] = set(referenced)
-        for objective in output.objectives:
-            all_cited.update(int(ref.page) for ref in objective.sourceRefs)
-        for refs in output.coverageMap.values():
-            all_cited.update(int(ref.page) for ref in refs)
+        referenced = {int(ref.page) for outline in outlines for ref in outline.sourceRefs}
+        all_cited = referenced | {
+            int(ref.page) for objective in output.objectives for ref in objective.sourceRefs
+        } | {
+            int(ref.page) for refs in output.coverageMap.values() for ref in refs
+        }
         if referenced != covered or not all_cited.issubset(covered):
             raise ValueError("整本规划必须覆盖每个有效教学页；已跳过的非教学页不能进入课时引用")
         pages_by_number = {int(page["page"]): page for page in pages}
@@ -807,16 +856,10 @@ class CoursewareService:
                 str(item.get("reason") or ""), pages_by_number[page_number], source, chapter_id,
             ):
                 raise ValueError(f"第 {page_number} 页不符合声明的跳过原因，请保留教学内容或人工核对原页")
-        for objective in output.objectives:
-            self._validate_refs(objective.sourceRefs, source, pages)
-        for session in output.sessions:
-            for section in session.sections:
-                for outline in section.pages:
-                    if not set(outline.objectiveIds).issubset({item.objectiveId for item in output.objectives}):
-                        raise ValueError("整本规划页面引用了不存在的教学目标")
-                    self._validate_refs(outline.sourceRefs, source, pages)
-        for refs in output.coverageMap.values():
-            self._validate_refs(refs, source, pages)
+        self._validate_plan_output_refs(
+            output.objectives, output.sessions, output.coverageMap, source, pages,
+            missing_objective_error="整本规划页面引用了不存在的教学目标",
+        )
         return dispositions
 
     def _save_whole_book_skipped_plan(
@@ -833,19 +876,16 @@ class CoursewareService:
         if any(item.get("disposition") != "skipped" for item in dispositions):
             raise ValueError("本批包含教学页，不能将整批记录为非教学页")
         audit = self._runtime_audit(runtime_result, payload["frozenTemplate"])
-        audit.update({
-            "wholeBookPageDispositions": json.dumps(dispositions, ensure_ascii=False, separators=(",", ":")),
-            "wholeBookPageBudget": int((payload.get("wholeBook") or {}).get("pageBudget", 45)),
-            "wholeBookSourceRevisionId": str(source["sourceRevisionId"]),
-            "wholeBookSourceFileSha256": str(source.get("sourceFileSha256") or ""),
-            "wholeBookGeneratedPageCount": 0,
-        })
+        audit.update(self._whole_book_audit_fields(
+            dispositions,
+            page_budget=int((payload.get("wholeBook") or {}).get("pageBudget", 45)),
+            source=source, generated_page_count=0,
+        ))
         plan = CoursewarePlan.model_validate({
             **current_plan,
             "objectives": [], "sessions": [], "coverageMap": {},
             "status": "draft", "generationStatus": "completed",
-            "generationAudit": audit,
-            "updatedAt": time.time(),
+            "generationAudit": audit, "updatedAt": time.time(),
         }).model_dump()
         saved = self.store.checkpoint_plan(
             context=context,
@@ -875,7 +915,7 @@ class CoursewareService:
     def edit_plan(self, chapter_id: str, edit: CoursewarePlanEdit) -> dict[str, Any]:
         with self.chapters.store.chapter_lock(chapter_id):
             with self.store.atomic() as connection:
-                chapter, source = self._chapter(chapter_id, lock=True)
+                _, source = self._chapter(chapter_id, lock=True)
                 plan = self.store.load_plan(chapter_id, lock=True)
                 if not plan:
                     raise LookupError("课件规划不存在")
@@ -885,8 +925,7 @@ class CoursewareService:
                     raise ValueError("教材来源已变化，请重新生成规划")
                 start = edit.pageStart if edit.pageStart is not None else int(plan["pageStart"])
                 end = edit.pageEnd if edit.pageEnd is not None else int(plan["pageEnd"])
-                skipped_pages = self._verified_whole_book_skip_pages(plan, source)
-                selected_pages = self._selected_pages(source, start, end, allowed_skip_pages=skipped_pages)
+                skipped_pages, selected_pages = self._record_selected_pages(plan, source, start, end)
                 if len(selected_pages) > 30:
                     raise ValueError("一次规划最多选择 30 个物理页；请拆分教学范围")
                 if retained_page_ranges(plan) & set(range(start, end + 1)):
@@ -901,16 +940,13 @@ class CoursewareService:
                     item.objectiveId: [ref.model_dump() for ref in item.sourceRefs]
                     for item in edit.objectives
                 }
-                old_jobs = []
-                if plan.get("generationJobId"):
-                    old_jobs.append(str(plan["generationJobId"]))
+                old_jobs = [str(plan["generationJobId"])] if plan.get("generationJobId") else []
                 for courseware_id in plan.get("coursewareIds", []):
                     old_doc = self.store.load_document(str(courseware_id), lock=True)
                     if old_doc and old_doc.get("generationJobId"):
                         old_jobs.append(str(old_doc["generationJobId"]))
                 for job_id in old_jobs:
                     self.jobs.request_cancel(job_id, connection=connection)
-                next_plan_version = int(plan["planVersion"]) + 1
                 plan.update({
                     "pageStart": start, "pageEnd": end,
                     "audience": edit.audience, "languagePolicy": edit.languagePolicy,
@@ -919,7 +955,7 @@ class CoursewareService:
                     "coverageMap": coverage, "status": "awaiting_confirmation",
                     "generationStatus": "completed", "generationJobId": None,
                     "approvalCommandId": None, "coursewareIds": [],
-                    "planVersion": next_plan_version, "updatedAt": time.time(),
+                    "planVersion": int(plan["planVersion"]) + 1, "updatedAt": time.time(),
                 })
                 validated = CoursewarePlan.model_validate(plan).model_dump()
                 return self.store.save_record(
@@ -967,23 +1003,16 @@ class CoursewareService:
                     raise ValueError("确认前必须包含教学目标、课时与页面")
                 if set(plan.get("coverageMap", {})) != {item["objectiveId"] for item in plan["objectives"]}:
                     raise ValueError("每个教学目标都必须有来源覆盖")
-                skipped_pages = self._verified_whole_book_skip_pages(plan, source)
-                pages = self._selected_pages(
-                    source, int(plan["pageStart"]), int(plan["pageEnd"]), allowed_skip_pages=skipped_pages,
-                )
+                _, pages = self._record_selected_pages(plan, source)
                 self._validate_refs(plan["coverageMap"], source, pages)
                 self._validate_refs(plan["sessions"], source, pages)
                 profile = self.profiles.get(str(plan["subject"]))
-                template = self._prompt(profile.page_prompt_id)
-                template_data = self._frozen_template(template)
+                template_data = self._frozen_template(self._prompt(profile.page_prompt_id))
                 plan_audit = plan.get("generationAudit") or {}
-                document_audit: dict[str, Any] = {}
-                if plan_audit.get("wholeBookPageDispositions"):
-                    document_audit["wholeBookPageDispositions"] = plan_audit["wholeBookPageDispositions"]
-                    document_audit["wholeBookPageBudget"] = plan_audit.get("wholeBookPageBudget")
-                    document_audit["wholeBookSourceRevisionId"] = plan_audit.get("wholeBookSourceRevisionId")
-                    document_audit["wholeBookSourceFileSha256"] = plan_audit.get("wholeBookSourceFileSha256")
-                    document_audit["wholeBookGeneratedPageCount"] = plan_audit.get("wholeBookGeneratedPageCount")
+                document_audit: dict[str, Any] = (
+                    {key: plan_audit.get(key) for key in _WHOLE_BOOK_AUDIT_KEYS}
+                    if plan_audit.get("wholeBookPageDispositions") else {}
+                )
                 now = time.time()
                 documents: list[dict[str, Any]] = []
                 jobs: list[dict[str, Any]] = []
@@ -994,9 +1023,7 @@ class CoursewareService:
                         for outline in section["pages"]
                         for ref in outline["sourceRefs"]
                     }
-                    assets = self._source_assets(source, [
-                        page for page in pages if int(page["page"]) in session_page_numbers
-                    ])
+                    assets = self._source_assets(source, [page for page in pages if int(page["page"]) in session_page_numbers])
                     if len(assets) > 200:
                         raise ValueError("单个课时的来源素材超过 200 项，请拆分课时或减少来源区域后重新确认规划")
                     courseware_id = uuid.uuid4().hex
@@ -1012,21 +1039,17 @@ class CoursewareService:
                             "purpose": section.get("purpose", ""),
                             "estimatedMinutes": section["estimatedMinutes"], "pageIds": page_ids,
                         })
+                    job_id = uuid.uuid4().hex
                     doc = CoursewareDocument.model_validate({
-                        "coursewareId": courseware_id,
-                        "chapterId": chapter_id,
-                        "planVersion": plan_version,
+                        "coursewareId": courseware_id, "chapterId": chapter_id, "planVersion": plan_version,
                         "sourceRevisionId": source["sourceRevisionId"],
                         "pageStart": int(plan["pageStart"]), "pageEnd": int(plan["pageEnd"]),
                         "sourceTitle": source.get("sourceTitle") or chapter["title"],
-                        "sourceUrl": source.get("sourceUrl"),
-                        "sourceLicense": source.get("license"),
+                        "sourceUrl": source.get("sourceUrl"), "sourceLicense": source.get("license"),
                         "attributionText": source.get("attributionText"),
                         "sourceDistributionScope": source.get("distributionScope") or "private",
-                        "subject": plan["subject"],
-                        "audience": plan["audience"], "languagePolicy": plan["languagePolicy"],
-                        "title": session["title"],
-                        "durationMinutes": session["durationMinutes"],
+                        "subject": plan["subject"], "audience": plan["audience"], "languagePolicy": plan["languagePolicy"],
+                        "title": session["title"], "durationMinutes": session["durationMinutes"],
                         "sections": sections,
                         "pages": [{
                             "pageId": outline["pageId"], "sectionId": outline["sectionId"],
@@ -1037,27 +1060,15 @@ class CoursewareService:
                             "estimatedMinutes": outline["estimatedMinutes"], "generationStatus": "queued",
                             "reviewStatus": "pending", "version": 1,
                         } for outline in outline_pages],
-                        "assets": assets,
-                        "reviewIssues": [],
-                        "recordVersion": 1,
-                        "status": "draft",
-                        "generationStatus": "queued",
-                        "sourceReadiness": "ready",
-                        "reviewStatus": "pending",
-                        "publicationId": None,
-                        "generationJobId": None,
+                        "assets": assets, "reviewIssues": [], "recordVersion": 1,
+                        "status": "draft", "generationStatus": "queued", "sourceReadiness": "ready",
+                        "reviewStatus": "pending", "publicationId": None, "generationJobId": job_id,
                         "reviewRecords": [],
-                        "automation": {"status": "generating"} if plan.get("generationAudit", {}).get("automaticPublication") else None,
-                        "generationAudit": document_audit,
-                        "createdAt": now,
-                        "updatedAt": now,
+                        "automation": {"status": "generating"} if plan_audit.get("automaticPublication") else None,
+                        "generationAudit": document_audit, "createdAt": now, "updatedAt": now,
                     }).model_dump()
-                    job_id = uuid.uuid4().hex
-                    doc["generationJobId"] = job_id
-                    saved_doc = self.store.save_record(
-                        record_id=f"document:{courseware_id}", record_type="document",
-                        chapter_id=chapter_id, courseware_id=courseware_id,
-                        source_revision_id=source["sourceRevisionId"], payload=doc,
+                    saved_doc = self._save_document_record(
+                        chapter_id, courseware_id, source["sourceRevisionId"], doc,
                         status="draft", expected_version=0, connection=connection,
                     )
                     job_payload = {
@@ -1065,16 +1076,10 @@ class CoursewareService:
                         "sourceRevisionId": source["sourceRevisionId"], "planVersion": plan_version,
                         "coursewareId": courseware_id, "documentVersion": int(saved_doc["recordVersion"]),
                         "pageIds": [item["pageId"] for item in outline_pages],
-                        "pageVersions": {
-                            item["pageId"]: int(item["version"])
-                            for item in saved_doc["pages"]
-                        },
+                        "pageVersions": {item["pageId"]: int(item["version"]) for item in saved_doc["pages"]},
                         "sourcePages": self._source_view(source, pages)["pages"],
                         "sourceAssets": {
-                            item["pageId"]: self._assets_for_page(
-                                assets,
-                                {int(ref["page"]) for ref in item.get("sourceRefs", [])},
-                            )
+                            item["pageId"]: self._assets_for_page(assets, {int(ref["page"]) for ref in item.get("sourceRefs", [])})
                             for item in outline_pages
                         },
                         "objectives": plan["objectives"], "audience": plan["audience"],
@@ -1119,10 +1124,7 @@ class CoursewareService:
 
     def get_document(self, courseware_id: str) -> dict[str, Any]:
         _, source, document = self._document(courseware_id)
-        skipped_pages = self._verified_whole_book_skip_pages(document, source)
-        selected = self._selected_pages(
-            source, int(document["pageStart"]), int(document["pageEnd"]), allowed_skip_pages=skipped_pages,
-        )
+        _, selected = self._record_selected_pages(document, source)
         self._validate_refs(document, source, selected)
         result = CoursewareDocument.model_validate(self.store.with_automation_status(document)).model_dump()
         return self._with_asset_urls(result)
@@ -1131,12 +1133,12 @@ class CoursewareService:
     def _with_asset_urls(document: dict[str, Any], *, publication_id: str | None = None) -> dict[str, Any]:
         result = copy.deepcopy(document)
         courseware_id = result["coursewareId"]
+        suffix = f"?publicationId={publication_id}" if publication_id else ""
         for asset in result.get("assets", []):
-            if asset.get("status") != "available":
-                asset["src"] = None
-                continue
-            suffix = f"?publicationId={publication_id}" if publication_id else ""
-            asset["src"] = f"/api/courseware/{courseware_id}/assets/{asset['assetId']}{suffix}"
+            asset["src"] = (
+                f"/api/courseware/{courseware_id}/assets/{asset['assetId']}{suffix}"
+                if asset.get("status") == "available" else None
+            )
         return result
 
     def get_chapter_assets(
@@ -1156,17 +1158,15 @@ class CoursewareService:
         """
         if publication_id:
             publication = self.store.load_publication(publication_id)
-            if not publication or publication["coursewareId"] != courseware_id:
-                raise LookupError("课件素材不存在")
-            if (publication["distributionScope"] not in {"classroom", "public"}
-                    and not (teacher_preview and publication["distributionScope"] == "private")):
+            if (not publication or publication["coursewareId"] != courseware_id
+                    or (publication["distributionScope"] not in {"classroom", "public"}
+                        and not (teacher_preview and publication["distributionScope"] == "private"))):
                 raise LookupError("课件素材不存在")
             target = publication["snapshot"]
             document = self.store.load_document(courseware_id)
-            if not document or document.get("deletedAt") or document.get("status") == "deleted":
-                raise LookupError("课件素材不存在")
             chapter = self.chapters.store.load_chapter(str(target.get("chapterId", "")))
-            if not chapter or chapter.get("deletedAt"):
+            if (not document or document.get("deletedAt") or document.get("status") == "deleted"
+                    or not chapter or chapter.get("deletedAt")):
                 raise LookupError("课件素材不存在")
             source = next((item for item in chapter.get("sourceRevisions", [])
                            if item.get("sourceRevisionId") == target.get("sourceRevisionId")), None)
@@ -1198,91 +1198,71 @@ class CoursewareService:
 
     def regenerate_page(self, courseware_id: str, page_id: str, *, expected_record_version: int,
                         reason: str, command_id: str, _chapter_lock_held: bool = False) -> dict[str, Any]:
-        initial = self.store.load_document(courseware_id)
-        if not initial:
-            raise LookupError("课件不存在")
-        chapter_id = str(initial["chapterId"])
         idempotency_key = f"courseware-regenerate:{courseware_id}:{page_id}:{command_id}"
         request_hash = hashlib.sha256(
             f"{courseware_id}:{page_id}:{expected_record_version}:{reason.strip()}".encode(),
         ).hexdigest()
         # Automation already holds the session advisory lock; acquiring it through
         # another connection would wait for itself indefinitely.
-        with nullcontext() if _chapter_lock_held else self.chapters.store.chapter_lock(chapter_id):
-            with self.store.atomic() as connection:
-                chapter, source = self._chapter(chapter_id, lock=True)
-                document = self.store.load_document(courseware_id, lock=True)
-                if not document or document.get("status") == "deleted":
-                    raise LookupError("课件不存在")
-                existing_job = self.jobs.get_by_idempotency_key(idempotency_key, connection=connection, lock=True)
-                if existing_job:
-                    if (existing_job.get("payload") or {}).get("requestHash") != request_hash:
-                        raise ValueError("重做命令已用于其他页面内容或版本")
-                    if document.get("generationJobId") != existing_job["jobId"]:
-                        raise ValueError("该重做命令已被更新课件版本取代")
-                    return {"document": self._with_asset_urls(document), "job": self._job_summary(existing_job)}
-                if int(document["recordVersion"]) != expected_record_version:
-                    raise ValueError("课件已更新，请刷新后重做页面")
-                if document.get("sourceRevisionId") != source["sourceRevisionId"]:
-                    raise ValueError("教材来源已变化，旧课件不能继续编辑")
-                if document.get("generationStatus") in {"queued", "running"}:
-                    raise ValueError("课件仍有生成任务正在运行")
-                page = next((item for item in document["pages"] if item["pageId"] == page_id), None)
-                if not page:
-                    raise LookupError("课件页面不存在")
-                profile = self.profiles.get(str(document["subject"]))
-                template = self._prompt(profile.page_prompt_id)
-                skipped_pages = self._verified_whole_book_skip_pages(document, source)
-                selected = self._selected_pages(
-                    source, int(document["pageStart"]), int(document["pageEnd"]), allowed_skip_pages=skipped_pages,
-                )
-                page_source_numbers = {int(ref["page"]) for ref in page.get("sourceRefs", [])}
-                page_source = [item for item in selected if int(item["page"]) in page_source_numbers]
-                if not page_source:
-                    raise ValueError("页面来源引用不在课件选定页段内")
-                old_job_id = document.get("generationJobId")
-                job_id = uuid.uuid4().hex
-                page["generationStatus"] = "queued"
-                page["reviewStatus"] = "pending"
-                page["error"] = None
-                page["version"] = int(page["version"]) + 1
-                document["generationStatus"] = "queued"
-                document["reviewStatus"] = "pending"
-                document["status"] = "draft"
-                document["generationJobId"] = job_id
-                document["updatedAt"] = time.time()
-                saved = self.store.save_record(
-                    record_id=f"document:{courseware_id}", record_type="document",
-                    chapter_id=chapter["chapterId"], courseware_id=courseware_id,
-                    source_revision_id=source["sourceRevisionId"], payload=document,
-                    status="draft", expected_version=expected_record_version, connection=connection,
-                )
-                if old_job_id:
-                    self.jobs.request_cancel(str(old_job_id), connection=connection)
-                plan = self.store.load_plan(chapter_id, lock=True)
-                payload = {
-                    "chapterId": chapter_id, "chapterVersion": int(chapter["recordVersion"]),
-                    "sourceRevisionId": source["sourceRevisionId"], "planVersion": int(document["planVersion"]),
-                    "coursewareId": courseware_id, "documentVersion": int(saved["recordVersion"]),
-                    "pageIds": [page_id], "pageVersions": {page_id: int(page["version"])},
-                    "sourcePages": self._source_view(source, page_source)["pages"],
-                    "sourceAssets": {
-                        page_id: self._assets_for_page(
-                            document.get("assets", []), page_source_numbers,
-                        ),
-                    },
-                    "objectives": objectives_for_version(plan, int(document["planVersion"])),
-                    "audience": document.get("audience", ""), "languagePolicy": document.get("languagePolicy", ""),
-                    "frozenTemplate": self._frozen_template(template),
-                    "runtimeSnapshot": current_job_runtime_snapshot(), "regenerationReason": reason.strip(),
-                    "requestHash": request_hash,
-                }
-                job = self.jobs.create_job(
-                    "courseware.document.generate", payload, job_id=job_id,
-                    idempotency_key=idempotency_key, max_attempts=2,
-                    connection=connection, reject_payload_mismatch=True,
-                )
-                return {"document": saved, "job": self._job_summary(job)}
+        with self._locked_document_tx(courseware_id, lock_held=_chapter_lock_held) as (chapter_id, connection):
+            chapter, source = self._chapter(chapter_id, lock=True)
+            document = self.store.load_document(courseware_id, lock=True)
+            if not document or document.get("status") == "deleted":
+                raise LookupError("课件不存在")
+            existing_job = self.jobs.get_by_idempotency_key(idempotency_key, connection=connection, lock=True)
+            if existing_job:
+                if (existing_job.get("payload") or {}).get("requestHash") != request_hash:
+                    raise ValueError("重做命令已用于其他页面内容或版本")
+                if document.get("generationJobId") != existing_job["jobId"]:
+                    raise ValueError("该重做命令已被更新课件版本取代")
+                return {"document": self._with_asset_urls(document), "job": self._job_summary(existing_job)}
+            if int(document["recordVersion"]) != expected_record_version:
+                raise ValueError("课件已更新，请刷新后重做页面")
+            if document.get("sourceRevisionId") != source["sourceRevisionId"]:
+                raise ValueError("教材来源已变化，旧课件不能继续编辑")
+            if document.get("generationStatus") in {"queued", "running"}:
+                raise ValueError("课件仍有生成任务正在运行")
+            page = next((item for item in document["pages"] if item["pageId"] == page_id), None)
+            if not page:
+                raise LookupError("课件页面不存在")
+            profile = self.profiles.get(str(document["subject"]))
+            template = self._prompt(profile.page_prompt_id)
+            _, selected = self._record_selected_pages(document, source)
+            page_source_numbers = {int(ref["page"]) for ref in page.get("sourceRefs", [])}
+            page_source = [item for item in selected if int(item["page"]) in page_source_numbers]
+            if not page_source:
+                raise ValueError("页面来源引用不在课件选定页段内")
+            old_job_id = document.get("generationJobId")
+            job_id = uuid.uuid4().hex
+            page.update({"generationStatus": "queued", "reviewStatus": "pending", "error": None, "version": int(page["version"]) + 1})
+            document.update({"generationStatus": "queued", "reviewStatus": "pending", "status": "draft",
+                             "generationJobId": job_id, "updatedAt": time.time()})
+            saved = self._save_document_record(
+                chapter["chapterId"], courseware_id, source["sourceRevisionId"], document,
+                status="draft", expected_version=expected_record_version, connection=connection,
+            )
+            if old_job_id:
+                self.jobs.request_cancel(str(old_job_id), connection=connection)
+            plan = self.store.load_plan(chapter_id, lock=True)
+            payload = {
+                "chapterId": chapter_id, "chapterVersion": int(chapter["recordVersion"]),
+                "sourceRevisionId": source["sourceRevisionId"], "planVersion": int(document["planVersion"]),
+                "coursewareId": courseware_id, "documentVersion": int(saved["recordVersion"]),
+                "pageIds": [page_id], "pageVersions": {page_id: int(page["version"])},
+                "sourcePages": self._source_view(source, page_source)["pages"],
+                "sourceAssets": {page_id: self._assets_for_page(document.get("assets", []), page_source_numbers)},
+                "objectives": objectives_for_version(plan, int(document["planVersion"])),
+                "audience": document.get("audience", ""), "languagePolicy": document.get("languagePolicy", ""),
+                "frozenTemplate": self._frozen_template(template),
+                "runtimeSnapshot": current_job_runtime_snapshot(), "regenerationReason": reason.strip(),
+                "requestHash": request_hash,
+            }
+            job = self.jobs.create_job(
+                "courseware.document.generate", payload, job_id=job_id,
+                idempotency_key=idempotency_key, max_attempts=2,
+                connection=connection, reject_payload_mismatch=True,
+            )
+            return {"document": saved, "job": self._job_summary(job)}
 
     def run_document_generation(
         self, payload: dict[str, Any], cancellation_check: Any, context: JobExecutionContext,
@@ -1294,10 +1274,7 @@ class CoursewareService:
             raise TerminalJobError("页面生成任务已被新编辑或新任务取代")
         if int(document["planVersion"]) != int(payload["planVersion"]):
             raise TerminalJobError("课件规划已变化，旧页面生成未写入")
-        skipped_pages = self._verified_whole_book_skip_pages(document, source)
-        selected = self._selected_pages(
-            source, int(document["pageStart"]), int(document["pageEnd"]), allowed_skip_pages=skipped_pages,
-        )
+        _, selected = self._record_selected_pages(document, source)
         source_pages_by_number = {int(item["page"]): item for item in payload["sourcePages"]}
         template = self._template_from_payload(payload["frozenTemplate"])
         selection = payload["runtimeSnapshot"]["generation"]
@@ -1349,9 +1326,7 @@ class CoursewareService:
                         audience=str(payload.get("audience", document.get("audience", ""))),
                         language_policy=str(payload.get("languagePolicy", document.get("languagePolicy", ""))),
                         source=json.dumps({
-                            "sourceRevisionId": source["sourceRevisionId"],
-                            "pages": page_source,
-                            "assets": page_assets,
+                            "sourceRevisionId": source["sourceRevisionId"], "pages": page_source, "assets": page_assets,
                         }, ensure_ascii=False),
                     )
                     if payload.get("regenerationReason"):
@@ -1369,22 +1344,19 @@ class CoursewareService:
                             raise ValueError("生成页面引用了未提供或未登记的受控教材素材")
                     if not content.blocks:
                         raise ValueError(f"页面 {page_id} 生成内容为空")
-                    activity_ids = {item.activityId for item in content.blocks if isinstance(item, CoursewareActivityBlock)}
-                    if any(not set(item.objectiveIds).issubset(set(outline.get("objectiveIds", []))) for item in content.blocks if isinstance(item, CoursewareActivityBlock)):
+                    if any(not set(item.objectiveIds).issubset(set(outline.get("objectiveIds", [])))
+                           for item in content.blocks if isinstance(item, CoursewareActivityBlock)):
                         raise ValueError("页面互动活动引用了未声明的教学目标")
                     page_value = {
                         **outline,
                         "blocks": [item.model_dump() for item in content.blocks],
                         "teacherNotes": content.teacherNotes,
-                        "revealSteps": [
-                            {**item.model_dump(), "reviewStatus": "pending"} for item in content.revealSteps
-                        ],
+                        "revealSteps": [{**item.model_dump(), "reviewStatus": "pending"} for item in content.revealSteps],
                         "attributionText": source.get("attributionText"),
                         "generationAudit": self._runtime_audit(run, payload["frozenTemplate"]),
                         "generationStatus": "completed", "reviewStatus": "pending",
                         "version": int(outline["version"]), "error": None,
                     }
-                    _ = activity_ids
                     candidate = copy.deepcopy(current_doc)
                     replace_index = next(i for i, item in enumerate(candidate["pages"]) if item["pageId"] == page_id)
                     candidate["pages"][replace_index] = {**page_value, "version": int(outline["version"]) + 1}
@@ -1393,17 +1365,11 @@ class CoursewareService:
                     CoursewareDocument.model_validate(candidate)
                     saved = self.store.save_generated_page(
                         context=context,
-                        chapter_id=str(payload["chapterId"]),
-                        chapter_version=int(payload["chapterVersion"]),
-                        source_revision_id=str(payload["sourceRevisionId"]),
-                        plan_version=int(payload["planVersion"]),
-                        courseware_id=str(payload["coursewareId"]),
-                        expected_document_version=expected_doc_version,
-                        page_id=page_id,
-                        page_version=pinned_page_version,
-                        generated_page=page_value,
-                        progress=20 + int(70 * (index + 1) / max(len(page_ids), 1)),
-                        now=time.time(),
+                        chapter_id=str(payload["chapterId"]), chapter_version=int(payload["chapterVersion"]),
+                        source_revision_id=str(payload["sourceRevisionId"]), plan_version=int(payload["planVersion"]),
+                        courseware_id=str(payload["coursewareId"]), expected_document_version=expected_doc_version,
+                        page_id=page_id, page_version=pinned_page_version, generated_page=page_value,
+                        progress=20 + int(70 * (index + 1) / max(len(page_ids), 1)), now=time.time(),
                     )
                     expected_doc_version = int(saved["recordVersion"])
             # The next job and completed pages commit together: closing the browser
@@ -1434,16 +1400,10 @@ class CoursewareService:
 
     def edit_page(self, courseware_id: str, page_id: str, *, content: CoursewarePageContent,
                   expected_record_version: int) -> dict[str, Any]:
-        initial = self.store.load_document(courseware_id)
-        if not initial:
-            raise LookupError("课件不存在")
-        chapter_id = str(initial["chapterId"])
-        with self.chapters.store.chapter_lock(chapter_id):
-            with self.store.atomic():
-                return self._edit_page_locked(
-                    courseware_id, page_id, content=content,
-                    expected_record_version=expected_record_version,
-                )
+        with self._locked_document_tx(courseware_id):
+            return self._edit_page_locked(
+                courseware_id, page_id, content=content, expected_record_version=expected_record_version,
+            )
 
     def _edit_page_locked(self, courseware_id: str, page_id: str, *, content: CoursewarePageContent,
                           expected_record_version: int) -> dict[str, Any]:
@@ -1455,10 +1415,7 @@ class CoursewareService:
         page = next((item for item in document["pages"] if item["pageId"] == page_id), None)
         if not page:
             raise LookupError("课件页面不存在")
-        skipped_pages = self._verified_whole_book_skip_pages(document, source)
-        selected = self._selected_pages(
-            source, int(document["pageStart"]), int(document["pageEnd"]), allowed_skip_pages=skipped_pages,
-        )
+        skipped_pages, selected = self._record_selected_pages(document, source)
         self._validate_refs(content, source, selected)
         self._reject_references_to_skipped_pages(content.model_dump(), skipped_pages)
         plan = self.store.load_plan(chapter["chapterId"], lock=True)
@@ -1474,10 +1431,7 @@ class CoursewareService:
         page.update(content.model_dump())
         if document.get("automation"):
             document["automation"].update(status="paused", message="已保留手动修改，可预览后自行保存教程。")
-        page["version"] = int(page["version"]) + 1
-        page["reviewStatus"] = "pending"
-        page["generationStatus"] = "completed"
-        page["error"] = None
+        page.update({"version": int(page["version"]) + 1, "reviewStatus": "pending", "generationStatus": "completed", "error": None})
         section = next(item for item in document["sections"] if page_id in item["pageIds"])
         section["estimatedMinutes"] = sum(
             int(item["estimatedMinutes"]) for item in document["pages"] if item["pageId"] in section["pageIds"]
@@ -1485,33 +1439,26 @@ class CoursewareService:
         document["durationMinutes"] = sum(int(item["estimatedMinutes"]) for item in document["sections"])
         if document["durationMinutes"] < 10 or document["durationMinutes"] > 120:
             raise ValueError("课件总时长必须在 10 到 120 分钟之间")
-        document["status"] = "draft"
-        document["reviewStatus"] = "pending"
-        document["reviewIssues"] = [item for item in document.get("reviewIssues", []) if item.get("pageId") != page_id]
-        document["updatedAt"] = time.time()
+        document.update({
+            "status": "draft", "reviewStatus": "pending",
+            "reviewIssues": [item for item in document.get("reviewIssues", []) if item.get("pageId") != page_id],
+            "updatedAt": time.time(),
+        })
         self._validate_refs(document, source, selected)
         validated = CoursewareDocument.model_validate(document).model_dump()
-        saved = self.store.save_record(
-            record_id=f"document:{courseware_id}", record_type="document",
-            chapter_id=chapter["chapterId"], courseware_id=courseware_id,
-            source_revision_id=source["sourceRevisionId"], payload=validated,
+        saved = self._save_document_record(
+            chapter["chapterId"], courseware_id, source["sourceRevisionId"], validated,
             status="draft", expected_version=expected_record_version,
         )
         return self._with_asset_urls(saved)
 
     def review_document(self, courseware_id: str, *, decision: str, page_ids: list[str],
                         note: str, expected_record_version: int, actor_id: str) -> dict[str, Any]:
-        initial = self.store.load_document(courseware_id)
-        if not initial:
-            raise LookupError("课件不存在")
-        chapter_id = str(initial["chapterId"])
-        with self.chapters.store.chapter_lock(chapter_id):
-            with self.store.atomic():
-                return self._review_document_locked(
-                    courseware_id, decision=decision, page_ids=page_ids,
-                    note=note, expected_record_version=expected_record_version,
-                    actor_id=actor_id,
-                )
+        with self._locked_document_tx(courseware_id):
+            return self._review_document_locked(
+                courseware_id, decision=decision, page_ids=page_ids,
+                note=note, expected_record_version=expected_record_version, actor_id=actor_id,
+            )
 
     def _review_document_locked(self, courseware_id: str, *, decision: str, page_ids: list[str],
                                 note: str, expected_record_version: int, actor_id: str) -> dict[str, Any]:
@@ -1520,10 +1467,7 @@ class CoursewareService:
             raise ValueError("课件已更新，请刷新后重新审核")
         if document.get("automation"):
             document["automation"].update(status="paused", message="已切换为手动处理。")
-        skipped_pages = self._verified_whole_book_skip_pages(document, source)
-        selected = self._selected_pages(
-            source, int(document["pageStart"]), int(document["pageEnd"]), allowed_skip_pages=skipped_pages,
-        )
+        _, selected = self._record_selected_pages(document, source)
         pages = document.get("pages", [])
         targets = page_ids or [item["pageId"] for item in pages]
         if len(targets) != len(set(targets)):
@@ -1551,37 +1495,31 @@ class CoursewareService:
         document["status"] = "ready" if ready else "in_review"
         document["updatedAt"] = now
         validated = CoursewareDocument.model_validate(document).model_dump()
-        saved = self.store.save_record(
-            record_id=f"document:{courseware_id}", record_type="document",
-            chapter_id=chapter["chapterId"], courseware_id=courseware_id,
-            source_revision_id=source["sourceRevisionId"], payload=validated,
+        saved = self._save_document_record(
+            chapter["chapterId"], courseware_id, source["sourceRevisionId"], validated,
             status=document["status"], expected_version=expected_record_version,
         )
         return self._with_asset_urls(saved)
 
     def publish(self, courseware_id: str, *, expected_record_version: int, confirm_review: bool = False, actor_id: str = "") -> dict[str, Any]:
-        initial = self.store.load_document(courseware_id)
-        if not initial:
-            raise LookupError("课件不存在")
-        chapter_id = str(initial["chapterId"])
-        with self.chapters.store.chapter_lock(chapter_id):
-            with self.store.atomic() as connection:
-                chapter, source, document = self._document(courseware_id, lock=True)
-                plan = self.store.load_plan(chapter_id, lock=True)
-                if not owns_document(plan, document) or document.get("sourceRevisionId") != source["sourceRevisionId"]:
-                    raise ValueError("教材来源或课件规划已变化，不能发布旧草稿")
-                if int(document["recordVersion"]) != expected_record_version:
-                    raise ValueError("课件已更新，请刷新后重新发布")
-                if confirm_review:
-                    if not actor_id:
-                        raise ValueError("最终预览确认需要当前教师身份")
-                    document = self._review_document_locked(courseware_id, decision="approve", page_ids=[],
-                        note="最终预览确认并发布", expected_record_version=expected_record_version, actor_id=actor_id)
-                    expected_record_version = int(document["recordVersion"])
-                return self._publish_locked(
-                    connection, chapter, source, document,
-                    expected_record_version=expected_record_version,
+        with self._locked_document_tx(courseware_id) as (chapter_id, connection):
+            chapter, source, document = self._document(courseware_id, lock=True)
+            plan = self.store.load_plan(chapter_id, lock=True)
+            if not owns_document(plan, document) or document.get("sourceRevisionId") != source["sourceRevisionId"]:
+                raise ValueError("教材来源或课件规划已变化，不能发布旧草稿")
+            if int(document["recordVersion"]) != expected_record_version:
+                raise ValueError("课件已更新，请刷新后重新发布")
+            if confirm_review:
+                if not actor_id:
+                    raise ValueError("最终预览确认需要当前教师身份")
+                document = self._review_document_locked(
+                    courseware_id, decision="approve", page_ids=[],
+                    note="最终预览确认并发布", expected_record_version=expected_record_version, actor_id=actor_id,
                 )
+                expected_record_version = int(document["recordVersion"])
+            return self._publish_locked(
+                connection, chapter, source, document, expected_record_version=expected_record_version,
+            )
 
     def _publish_locked(self, connection: Any, chapter: dict[str, Any], source: dict[str, Any],
                         document: dict[str, Any], *, expected_record_version: int) -> dict[str, Any]:
@@ -1597,15 +1535,11 @@ class CoursewareService:
         scope = str(source.get("distributionScope") or "private")
         if scope != "private" and (not source.get("license") or not source.get("attributionText")):
             raise ValueError("发布前必须登记教材许可与署名文本")
-        skipped_pages = self._verified_whole_book_skip_pages(document, source)
-        selected = self._selected_pages(
-            source, int(document["pageStart"]), int(document["pageEnd"]), allowed_skip_pages=skipped_pages,
-        )
+        _, selected = self._record_selected_pages(document, source)
         issues = document_page_issues(self._with_asset_urls(document), selected)
         if issues:
             raise ValueError("课件未通过结构与来源质量检查：" + "; ".join(str(item["message"]) for item in issues[:8]))
         self._validate_refs(document, source, selected)
-        scope = str(source.get("distributionScope") or "private")
         order = {"private": 0, "classroom": 1, "public": 2}
         for asset in document.get("assets", []):
             if asset.get("status") != "available" or not asset.get("sourceRefs"):
@@ -1618,11 +1552,9 @@ class CoursewareService:
             if asset.get("kind") not in {"source_page", "source_image"}:
                 raise ValueError("仅发布由受控来源预览服务解析的原页或冻结区域素材")
             self.get_chapter_assets(courseware_id, str(asset["assetId"]))
-        snapshot = CoursewareDocument.model_validate({
-            **document, "status": "published", "publicationId": None,
-        }).model_dump()
+        snapshot = CoursewareDocument.model_validate({**document, "status": "published", "publicationId": None}).model_dump()
         publication_id = uuid.uuid4().hex
-        latest = self.store.latest_publication(str(document["coursewareId"]))
+        latest = self.store.latest_publication(courseware_id)
         version = int(latest["version"]) + 1 if latest else 1
         snapshot["publicationId"] = publication_id
         snapshot["assets"] = self._with_asset_urls(snapshot)["assets"]
@@ -1637,48 +1569,46 @@ class CoursewareService:
         }
         # This transaction still owns the chapter advisory lock and has re-read
         # the source, plan, and document; publication and current pointer commit together.
-        current = self.store.load_document(str(document["coursewareId"]), lock=True)
+        current = self.store.load_document(courseware_id, lock=True)
         if not current or current.get("recordVersion") != expected_record_version:
             raise ValueError("课件已更新，请刷新后重新发布")
         self.store.save_publication(publication, connection=connection)
-        current["status"] = "published"
-        current["publicationId"] = publication_id
-        current["version"] = version
-        current["updatedAt"] = now
-        self.store.save_record(
-            record_id=f"document:{document['coursewareId']}", record_type="document",
-            chapter_id=chapter["chapterId"], courseware_id=document["coursewareId"],
-            source_revision_id=source["sourceRevisionId"], payload=current,
-            status="published", expected_version=expected_record_version,
-            connection=connection,
+        current.update({"status": "published", "publicationId": publication_id, "version": version, "updatedAt": now})
+        self._save_document_record(
+            chapter["chapterId"], courseware_id, source["sourceRevisionId"], current,
+            status="published", expected_version=expected_record_version, connection=connection,
         )
         return publication
 
-    def get_presentation(self, courseware_id: str, publication_id: str | None = None) -> dict[str, Any]:
+    def _load_visible_publication(
+        self,
+        courseware_id: str,
+        publication_id: str | None = None,
+        *,
+        require_public_scope: bool = False,
+        missing_error: str = "课件不存在",
+    ) -> dict[str, Any]:
         publication = self.store.load_publication(publication_id) if publication_id else self.store.latest_publication(courseware_id)
-        if not publication or publication["coursewareId"] != courseware_id:
-            raise LookupError("课件发布版本不存在")
+        if (not publication or publication["coursewareId"] != courseware_id
+                or (require_public_scope and publication["distributionScope"] not in {"classroom", "public"})):
+            raise LookupError(missing_error)
         self._assert_publication_visible(courseware_id, publication)
+        return publication
+
+    def get_presentation(self, courseware_id: str, publication_id: str | None = None) -> dict[str, Any]:
+        publication = self._load_visible_publication(courseware_id, publication_id, missing_error="课件发布版本不存在")
         document = CoursewareDocument.model_validate(publication["snapshot"]).model_dump()
         document = self._with_asset_urls(document, publication_id=publication["publicationId"])
         return {
-            "coursewareId": courseware_id,
-            "publicationId": publication["publicationId"],
-            "version": publication["version"],
-            "sourceTitle": publication.get("sourceTitle"),
-            "sourceUrl": publication.get("sourceUrl"),
-            "sourceLicense": document.get("sourceLicense"),
+            "coursewareId": courseware_id, "publicationId": publication["publicationId"],
+            "version": publication["version"], "sourceTitle": publication.get("sourceTitle"),
+            "sourceUrl": publication.get("sourceUrl"), "sourceLicense": document.get("sourceLicense"),
             "attributionText": publication.get("attributionText"),
-            "distributionScope": publication["distributionScope"],
-            "document": document,
+            "distributionScope": publication["distributionScope"], "document": document,
         }
 
     def get_published(self, courseware_id: str, publication_id: str | None = None) -> dict[str, Any]:
-        publication = self.store.load_publication(publication_id) if publication_id else self.store.latest_publication(courseware_id)
-        if (not publication or publication["coursewareId"] != courseware_id
-                or publication["distributionScope"] not in {"classroom", "public"}):
-            raise LookupError("课件不存在")
-        self._assert_publication_visible(courseware_id, publication)
+        publication = self._load_visible_publication(courseware_id, publication_id, require_public_scope=True)
         snapshot = copy.deepcopy(publication["snapshot"])
         assets = self._with_asset_urls(snapshot, publication_id=publication["publicationId"])["assets"]
         pages = []
@@ -1702,7 +1632,7 @@ class CoursewareService:
                 "attributionText": publication.get("attributionText"),
                 "blocks": blocks, "estimatedMinutes": page["estimatedMinutes"],
             }).model_dump())
-        public = CoursewarePublicDocument.model_validate({
+        return CoursewarePublicDocument.model_validate({
             "coursewareId": courseware_id, "publicationId": publication["publicationId"],
             "version": publication["version"], "subject": snapshot["subject"],
             "title": snapshot["title"], "sourceTitle": publication.get("sourceTitle"),
@@ -1712,40 +1642,27 @@ class CoursewareService:
             "durationMinutes": snapshot["durationMinutes"], "sections": snapshot["sections"],
             "pages": pages, "assets": assets, "status": "published",
         }).model_dump()
-        return public
 
     def attempt(self, courseware_id: str, *, learner_id: str, request: CoursewareAttemptRequest) -> dict[str, Any]:
-        publication = self.store.load_publication(request.publicationId)
-        if (not publication or publication["coursewareId"] != courseware_id
-                or publication["distributionScope"] not in {"classroom", "public"}):
-            raise LookupError("课件不存在")
-        self._assert_publication_visible(courseware_id, publication)
+        publication = self._load_visible_publication(courseware_id, request.publicationId, require_public_scope=True)
         snapshot = publication["snapshot"]
         activity = next((block for page in snapshot.get("pages", []) for block in page.get("blocks", [])
                          if block.get("kind") == "activity" and block.get("activityId") == request.activityId), None)
         if not activity:
             raise LookupError("互动活动不存在")
-        assessment = assess_activity(activity, request.response)
-        feedback = "作答已记录。"
         attempt = self.store.save_attempt({
-            "attemptId": uuid.uuid4().hex,
-            "publicationId": request.publicationId,
-            "coursewareId": courseware_id,
-            "learnerId": learner_id,
-            "activityId": request.activityId,
-            "commandId": request.commandId,
-            "response": request.response,
-            "assessment": assessment,
-            "feedback": feedback,
-            "createdAt": time.time(),
+            "attemptId": uuid.uuid4().hex, "publicationId": request.publicationId,
+            "coursewareId": courseware_id, "learnerId": learner_id,
+            "activityId": request.activityId, "commandId": request.commandId,
+            "response": request.response, "assessment": assess_activity(activity, request.response),
+            "feedback": "作答已记录。", "createdAt": time.time(),
         })
         return {key: attempt[key] for key in ("attemptId", "publicationId", "activityId", "assessment", "feedback", "createdAt")}
 
     def _assert_publication_visible(self, courseware_id: str, publication: dict[str, Any]) -> None:
         """Retain immutable history while withdrawing delivery after parent deletion."""
         document = self.store.load_document(courseware_id)
-        chapter_id = publication["snapshot"].get("chapterId")
-        chapter = self.chapters.store.load_chapter(str(chapter_id or ""))
+        chapter = self.chapters.store.load_chapter(str(publication["snapshot"].get("chapterId") or ""))
         if (not document or document.get("deletedAt") or document.get("status") == "deleted"
                 or not chapter or chapter.get("deletedAt")):
             raise LookupError("课件不存在")
@@ -1758,15 +1675,11 @@ class CoursewareService:
             raise ValueError("已发布课件不可删除")
         if any(item.get("status") == "published" for item in document.get("publications", [])):
             raise ValueError("已有不可变发布版本的课件不可删除")
-        document["status"] = "deleted"
-        document["generationStatus"] = "cancelled"
-        document["updatedAt"] = time.time()
-        self.store.save_record(
-            record_id=f"document:{courseware_id}", record_type="document",
-            chapter_id=chapter["chapterId"], courseware_id=courseware_id,
-            source_revision_id=source["sourceRevisionId"], payload=document,
-            status="deleted", expected_version=expected_record_version,
-            deleted_at=document["updatedAt"],
+        now = time.time()
+        document.update({"status": "deleted", "generationStatus": "cancelled", "updatedAt": now})
+        self._save_document_record(
+            chapter["chapterId"], courseware_id, source["sourceRevisionId"], document,
+            status="deleted", expected_version=expected_record_version, deleted_at=now,
         )
         if document.get("generationJobId"):
             self.jobs.request_cancel(document["generationJobId"])
