@@ -13,7 +13,6 @@ import {
 } from "../../api/lessonMedia";
 
 export type MediaStudioLesson = { lessonId: string; title: string; sourceRevisionId: string };
-
 export type CoursewareMediaScope = { coursewareId: string; pageIds: string[]; sourceRevisionId: string };
 
 type ScopeToken = { scopeKey: string; generation: number };
@@ -43,6 +42,20 @@ function emptyState(scopeKey: string, generation: number): StudioState {
     reviewNote: "",
     busy: false,
     error: "",
+  };
+}
+
+function applyLoadedItems(current: StudioState, items: LessonMedia[], activeId: string, clearError = false): StudioState {
+  const sameActive = activeId === current.activeId;
+  return {
+    ...current,
+    items,
+    activeId,
+    edits: sameActive ? current.edits : {},
+    editsMediaId: sameActive ? current.editsMediaId : "",
+    reviewNote: sameActive ? current.reviewNote : "",
+    reviewMediaId: sameActive ? current.reviewMediaId : "",
+    ...(clearError ? { error: "" } : {}),
   };
 }
 
@@ -85,7 +98,6 @@ export function useLessonMediaStudio({
   const [state, setState] = useState<StudioState>(() => emptyState("", 0));
 
   useLayoutEffect(() => {
-    // Invalidate pending work before the new lesson/publication scope is painted.
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     listRequestRef.current += 1;
@@ -108,6 +120,17 @@ export function useLessonMediaStudio({
     : emptyState(scopeKey, generationRef.current);
   const items = visibleState.items;
   const active = items.find((item) => item.mediaId === visibleState.activeId) ?? items[0] ?? null;
+
+  const resolveActiveId = (nextItems: LessonMedia[], preferredMediaId?: string, activeAtStart?: string) => {
+    const selectedId = selectionRef.current.scopeKey === scopeKey ? selectionRef.current.mediaId : "";
+    const nextActiveId = preferredMediaId && selectedId === activeAtStart && nextItems.some((item) => item.mediaId === preferredMediaId)
+      ? preferredMediaId
+      : nextItems.some((item) => item.mediaId === selectedId)
+        ? selectedId
+        : nextItems[0]?.mediaId ?? "";
+    selectionRef.current = { scopeKey, mediaId: nextActiveId };
+    return nextActiveId;
+  };
 
   useEffect(() => {
     if (lessonSelection.defaultLessonId !== defaultLessonId) {
@@ -149,21 +172,8 @@ export function useLessonMediaStudio({
     try {
       const nextItems = await listMedia();
       if (!isCurrent(requestToken) || requestId !== listRequestRef.current) return;
-      const selectedId = selectionRef.current.scopeKey === scopeKey ? selectionRef.current.mediaId : "";
-      const nextActiveId = nextItems.some((item) => item.mediaId === selectedId)
-        ? selectedId
-        : nextItems[0]?.mediaId ?? "";
-      selectionRef.current = { scopeKey, mediaId: nextActiveId };
-      update(requestToken, (current) => ({
-        ...current,
-        items: nextItems,
-        activeId: nextActiveId,
-        edits: nextActiveId === current.activeId ? current.edits : {},
-        editsMediaId: nextActiveId === current.activeId ? current.editsMediaId : "",
-        reviewNote: nextActiveId === current.activeId ? current.reviewNote : "",
-        reviewMediaId: nextActiveId === current.activeId ? current.reviewMediaId : "",
-        error: "",
-      }));
+      const nextActiveId = resolveActiveId(nextItems);
+      update(requestToken, (current) => applyLoadedItems(current, nextItems, nextActiveId, true));
     } catch (loadError) {
       if (isCurrent(requestToken) && requestId === listRequestRef.current) {
         update(requestToken, (current) => ({ ...current, error: messageFor(loadError, "媒体列表加载失败") }));
@@ -182,23 +192,8 @@ export function useLessonMediaStudio({
       const requestId = ++listRequestRef.current;
       const nextItems = await listMedia();
       if (!isCurrent(requestToken) || requestId !== listRequestRef.current) return;
-      const selectedId = selectionRef.current.scopeKey === scopeKey ? selectionRef.current.mediaId : "";
-      const selectionUnchanged = selectedId === activeAtStart;
-      const nextActiveId = preferredMediaId && selectionUnchanged && nextItems.some((item) => item.mediaId === preferredMediaId)
-        ? preferredMediaId
-        : nextItems.some((item) => item.mediaId === selectedId)
-          ? selectedId
-          : nextItems[0]?.mediaId ?? "";
-      selectionRef.current = { scopeKey, mediaId: nextActiveId };
-      update(requestToken, (current) => ({
-        ...current,
-        items: nextItems,
-        activeId: nextActiveId,
-        edits: nextActiveId === current.activeId ? current.edits : {},
-        editsMediaId: nextActiveId === current.activeId ? current.editsMediaId : "",
-        reviewNote: nextActiveId === current.activeId ? current.reviewNote : "",
-        reviewMediaId: nextActiveId === current.activeId ? current.reviewMediaId : "",
-      }));
+      const nextActiveId = resolveActiveId(nextItems, preferredMediaId || undefined, activeAtStart);
+      update(requestToken, (current) => applyLoadedItems(current, nextItems, nextActiveId));
     } catch (actionError) {
       if (isCurrent(requestToken)) update(requestToken, (current) => ({ ...current, error: messageFor(actionError, "媒体操作失败") }));
     } finally {
@@ -236,21 +231,18 @@ export function useLessonMediaStudio({
 
   const cancelRender = () => {
     if (!active) return;
-    const { mediaId } = active;
-    void mutate(() => cancelLessonMediaRender(mediaId));
+    void mutate(() => cancelLessonMediaRender(active.mediaId));
   };
 
   const decide = (decision: "approve" | "request_changes") => {
     if (!active) return;
-    const { mediaId } = active;
-    const note = visibleState.reviewMediaId === mediaId ? visibleState.reviewNote : "";
-    void mutate(() => reviewLessonMedia(mediaId, decision, note).then(() => undefined));
+    const note = visibleState.reviewMediaId === active.mediaId ? visibleState.reviewNote : "";
+    void mutate(() => reviewLessonMedia(active.mediaId, decision, note).then(() => undefined));
   };
 
   const publish = () => {
     if (!active) return;
-    const { mediaId } = active;
-    void mutate(() => publishLessonMedia(mediaId).then(() => undefined));
+    void mutate(() => publishLessonMedia(active.mediaId).then(() => undefined));
   };
 
   const selectLesson = (nextLessonId: string) => {
@@ -261,22 +253,15 @@ export function useLessonMediaStudio({
   const selectMedia = (mediaId: string) => {
     if (!items.some((item) => item.mediaId === mediaId)) return;
     selectionRef.current = { scopeKey, mediaId };
-    const requestToken = token();
-    update(requestToken, (current) => ({
-      ...current,
-      activeId: mediaId,
-      editsMediaId: "",
-      edits: {},
-      reviewMediaId: "",
-      reviewNote: "",
+    update(token(), (current) => ({
+      ...current, activeId: mediaId, editsMediaId: "", edits: {}, reviewMediaId: "", reviewNote: "",
     }));
   };
 
   const changeNarration = (sceneId: string, narration: string) => {
     if (!active) return;
     const mediaId = active.mediaId;
-    const requestToken = token();
-    update(requestToken, (current) => ({
+    update(token(), (current) => ({
       ...current,
       editsMediaId: mediaId,
       edits: { ...(current.editsMediaId === mediaId ? current.edits : {}), [sceneId]: narration },
@@ -285,8 +270,7 @@ export function useLessonMediaStudio({
 
   const setReviewNote = (reviewNote: string) => {
     if (!active) return;
-    const requestToken = token();
-    update(requestToken, (current) => ({ ...current, reviewMediaId: active.mediaId, reviewNote }));
+    update(token(), (current) => ({ ...current, reviewMediaId: active.mediaId, reviewNote }));
   };
 
   const currentJob = active?.renderJob;
@@ -297,29 +281,11 @@ export function useLessonMediaStudio({
     && ["consistency_review_required", "consistency_failed", "approved", "published"].includes(active.status));
 
   return {
-    active,
-    canRender,
-    cancelRender,
-    changeNarration,
-    changedScenes,
-    createDraft,
-    decide,
+    active, canRender, cancelRender, changeNarration, changedScenes, createDraft, decide,
     edits: active && visibleState.editsMediaId === active.mediaId ? visibleState.edits : {},
-    error: visibleState.error,
-    items,
-    lesson,
-    lessonId,
-    previewable,
-    publish,
-    render,
-    refresh,
-    rendering,
+    error: visibleState.error, items, lesson, lessonId, previewable, publish, render, refresh, rendering,
     reviewNote: active && visibleState.reviewMediaId === active.mediaId ? visibleState.reviewNote : "",
-    saveRevision,
-    selectLesson,
-    selectMedia,
-    setReviewNote,
-    busy: visibleState.busy,
+    saveRevision, selectLesson, selectMedia, setReviewNote, busy: visibleState.busy,
   };
 }
 

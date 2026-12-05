@@ -61,6 +61,31 @@ export function useCoursewarePlanWorkflow() {
   const workspaceRequest = useRef(0);
   const uploadDocumentsRequest = useRef(0);
 
+  const resetChapterWorkspace = useCallback(() => {
+    setChapter(null);
+    setPlan(null);
+    setPlanLoaded(false);
+    setSupplementing(false);
+    setJob(null);
+    setJobPurpose(null);
+    setDocuments([]);
+    setDocumentsLoaded(false);
+    setDocumentsError("");
+  }, []);
+
+  const runBusy = async (action: () => Promise<void>, fallbackError: string, rethrow = false) => {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (requestError) {
+      setError(coursewareErrorMessage(requestError, fallbackError));
+      if (rethrow) throw requestError;
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const loadUploadCourseware = useCallback(async (id: string, relatedChapters: ChapterSummary[], signal?: AbortSignal) => {
     const requestId = ++uploadDocumentsRequest.current;
     const targets = relatedChapters.filter((item) => item.uploadId === id && item.teachingMode === "tutorial");
@@ -73,9 +98,9 @@ export function useCoursewarePlanWorkflow() {
       const byChapter: Record<string, DocumentSummary[]> = {};
       const failed: string[] = [];
       results.forEach((result, index) => {
-        const chapterId = targets[index].chapterId;
-        if (result.status === "fulfilled") byChapter[chapterId] = result.value.items;
-        else failed.push(chapterId);
+        const cid = targets[index].chapterId;
+        if (result.status === "fulfilled") byChapter[cid] = result.value.items;
+        else failed.push(cid);
       });
       setUploadDocuments(byChapter);
       setUploadDocumentErrors(failed);
@@ -103,15 +128,7 @@ export function useCoursewarePlanWorkflow() {
     const isCurrent = () => requestId === workspaceRequest.current;
     setLoading(true);
     setError("");
-    setChapter(null);
-    setPlan(null);
-    setPlanLoaded(false);
-    setSupplementing(false);
-    setJob(null);
-    setJobPurpose(null);
-    setDocuments([]);
-    setDocumentsLoaded(false);
-    setDocumentsError("");
+    resetChapterWorkspace();
     try {
       const loadedChapter = await loadChapter(id);
       if (!isCurrent()) return;
@@ -156,7 +173,7 @@ export function useCoursewarePlanWorkflow() {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, []);
+  }, [resetChapterWorkspace]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -227,23 +244,16 @@ export function useCoursewarePlanWorkflow() {
       return;
     }
     workspaceRequest.current += 1;
-    setChapter(null);
-    setPlan(null);
-    setPlanLoaded(false);
-    setSupplementing(false);
-    setDocuments([]);
-    setDocumentsLoaded(false);
-    setDocumentsError("");
-    setJob(null);
-    setJobPurpose(null);
-  }, [chapterId, uploadId, refreshWorkspace]);
+    resetChapterWorkspace();
+  }, [chapterId, uploadId, refreshWorkspace, resetChapterWorkspace]);
 
   useEffect(() => {
     if (!uploadId || !sourceJobId) return;
     let active = true;
     void loadBackgroundJob(sourceJobId).then((resumed) => {
       if (!active) return;
-      setJob(resumed); setJobPurpose("source");
+      setJob(resumed);
+      setJobPurpose("source");
       if (resumed.status === "succeeded") sourceCompleted(resumed.result);
       if (resumed.status === "failed" || resumed.status === "cancelled") setError(resumed.lastError?.message || resumed.message || "来源准备未能完成。");
     }).catch((requestError) => {
@@ -304,21 +314,15 @@ export function useCoursewarePlanWorkflow() {
 
   const startSourcePreparation = async (input: CoursewareSourcePreparationInput) => {
     if (!upload) return;
-    setBusy(true);
-    setError("");
     setNotice("");
     setPreparedChapters([]);
-    try {
+    await runBusy(async () => {
       const next = await prepareCoursewareSource(upload.uploadId, input);
       setJob(next);
       setJobPurpose("source");
       setParams({ uploadId: upload.uploadId, sourceJobId: next.jobId, ...(input.autoGenerate ? { mode: "automatic" } : {}) });
       setNotice(input.autoGenerate ? "已开始自动制作；系统会准备原页、生成规划和教程，无需分别批准来源与大纲。" : "已提交教材来源准备任务；任务只建立章节来源，不生成课件页面。");
-    } catch (requestError) {
-      setError(coursewareErrorMessage(requestError, "教材来源准备未能启动。"));
-    } finally {
-      setBusy(false);
-    }
+    }, "教材来源准备未能启动。");
   };
 
   const checkRange = (startValue: number | undefined, endValue: number | undefined, maxPages = 80) => {
@@ -335,7 +339,6 @@ export function useCoursewarePlanWorkflow() {
 
   const selectCompletionRange = (range: CompletionRange) => {
     if (!chapter || !planLoaded || busy) return;
-    // Only a finished approved plan can be supplemented; any other plan must be finished first.
     if (plan && !(range.supplement && plan.status === "approved")) return;
     const rangeError = checkRange(range.pageStart, range.pageEnd, 30);
     if (rangeError) { setError(rangeError); return; }
@@ -366,9 +369,7 @@ export function useCoursewarePlanWorkflow() {
       setError(rangeError || "请填写学习对象、授课语言策略和至少一个学习目标。");
       return;
     }
-    setBusy(true);
-    setError("");
-    try {
+    await runBusy(async () => {
       const result = await createCoursewarePlan(chapter.chapterId, {
         subject: chapter.subject,
         audience: audience.trim(),
@@ -388,114 +389,96 @@ export function useCoursewarePlanWorkflow() {
         setJob(result.job);
         setJobPurpose("plan");
         setNotice(automatic ? "已开始自动制作，检查和修复完成后即可直接打开教程。" : "已提交规划生成任务；页面生成要等你确认规划后才会开始。");
-      } else setNotice("规划已生成，请核对目标、页码覆盖和逐页大纲。");
-    } catch (requestError) {
-      setError(coursewareErrorMessage(requestError, "课件规划生成未能启动。"));
-    } finally {
-      setBusy(false);
-    }
+      } else {
+        setNotice("规划已生成，请核对目标、页码覆盖和逐页大纲。");
+      }
+    }, "课件规划生成未能启动。");
   };
 
   const savePlan = async (value: CoursewarePlanEditView) => {
     if (!chapter || !plan) return;
     const rangeError = checkRange(value.pageStart ?? undefined, value.pageEnd ?? undefined);
     if (rangeError) throw new Error(rangeError);
-    setBusy(true);
-    setError("");
-    try {
+    await runBusy(async () => {
       const updated = await editCoursewarePlan(chapter.chapterId, { ...value, expectedRecordVersion: plan.recordVersion });
       setPlan(planView(updated));
       setNotice("规划修改已保存。");
-    } catch (requestError) {
-      setError(coursewareErrorMessage(requestError, "规划保存失败；请刷新后检查版本冲突。"));
-      throw requestError;
-    } finally {
-      setBusy(false);
-    }
+    }, "规划保存失败；请刷新后检查版本冲突。", true);
   };
 
   const approvePlan = async () => {
     if (!chapter || !plan) return;
     const rangeError = checkRange(plan.pageStart, plan.pageEnd);
     if (rangeError) { setError(rangeError); return; }
-    setBusy(true);
-    setError("");
-    try {
+    await runBusy(async () => {
       const result = await approveCoursewarePlan(chapter.chapterId, {
         planVersion: plan.planVersion,
         expectedRecordVersion: plan.recordVersion,
         commandId: crypto.randomUUID(),
       });
       setPlan(planView(result.plan));
-      // Append: lessons of retained batches stay listed next to the newly confirmed ones.
-      const confirmed = result.documents.map((item) => ({ coursewareId: item.coursewareId, title: item.title, status: item.status, generationStatus: item.generationStatus, pageCount: item.pages?.length ?? 0, recordVersion: item.recordVersion, publicationId: item.publicationId }));
+      const confirmed = result.documents.map((item) => ({
+        coursewareId: item.coursewareId, title: item.title, status: item.status,
+        generationStatus: item.generationStatus, pageCount: item.pages?.length ?? 0,
+        recordVersion: item.recordVersion, publicationId: item.publicationId,
+      }));
       setDocuments((current) => [...current.filter((item) => !confirmed.some((next) => next.coursewareId === item.coursewareId)), ...confirmed]);
       setNotice("规划已确认；每个课时已建立独立课件页面任务。可打开页面查看生成进度。");
-    } catch (requestError) {
-      setError(coursewareErrorMessage(requestError, "确认规划失败；请刷新后检查版本冲突。"));
-    } finally {
-      setBusy(false);
-    }
+    }, "确认规划失败；请刷新后检查版本冲突。");
   };
 
-  const chooseUpload = (id: string) => {
-    clearWorkflow();
-    setParams({ uploadId: id });
-  };
-  const chooseChapter = (id: string) => {
-    clearWorkflow();
-    setParams({ chapterId: id });
-  };
   const clearWorkflow = () => {
     workspaceRequest.current += 1;
-    setJob(null); setJobPurpose(null); setPreparedChapters([]); setPlan(null); setPlanLoaded(false); setSupplementing(false);
-    setDocuments([]); setDocumentsLoaded(false); setDocumentsError(""); setChapter(null); setUpload(null); setError(""); setNotice("");
+    resetChapterWorkspace();
+    setPreparedChapters([]);
+    setUpload(null);
+    setError("");
+    setNotice("");
   };
+  const chooseUpload = (id: string) => { clearWorkflow(); setParams({ uploadId: id }); };
+  const chooseChapter = (id: string) => { clearWorkflow(); setParams({ chapterId: id }); };
 
   const retryAutomatic = async () => {
     if (!chapter || !plan) return;
-    setBusy(true); setError("");
-    try {
+    await runBusy(async () => {
       const next = await createCoursewarePlan(chapter.chapterId, {
         subject: chapter.subject, audience: plan.audience, languagePolicy: plan.languagePolicy,
         durationMinutes: 20, objectives: plan.requestedObjectives?.length ? plan.requestedObjectives : ["根据教材原页覆盖核心概念、示例与学习目标"],
         expectedRecordVersion: chapter.recordVersion, pageStart: plan.pageStart, pageEnd: plan.pageEnd,
         supplement: false, autoGeneratePages: true, autoPublish: true,
       });
-      setPlan(planView(next.plan)); setJob(next.job ?? null); setJobPurpose("plan");
+      setPlan(planView(next.plan));
+      setJob(next.job ?? null);
+      setJobPurpose("plan");
       setNotice("已重试自动制作，继续复用已准备的教材来源。");
-    } catch (requestError) { setError(coursewareErrorMessage(requestError, "自动制作重试未能启动。")); }
-    finally { setBusy(false); }
+    }, "自动制作重试未能启动。");
   };
 
-  const retrySource = async () => {
-    if (!job || jobPurpose !== "source" || job.status !== "failed") return;
-    setBusy(true); setError("");
-    try {
-      // Retry the persisted job so checkpointed original pages and the original
-      // source identity are reused instead of creating another preparation task.
+  const retryFailedJob = async (purpose: JobPurpose, successNotice: string, errorFallback: string) => {
+    if (!job || jobPurpose !== purpose || job.status !== "failed") return;
+    await runBusy(async () => {
       setJob(await retryBackgroundJob(job.jobId));
-      setNotice("已重试原来源任务；继续使用原页码范围和已识别页面。");
-    } catch (requestError) {
-      setError(coursewareErrorMessage(requestError, "来源任务重试未能启动，请重新读取状态。"));
-    } finally { setBusy(false); }
+      setNotice(successNotice);
+    }, errorFallback);
   };
 
-  const retryPlan = async () => {
-    if (!job || jobPurpose !== "plan" || job.status !== "failed" || !plan || plan.status === "approved") return;
-    setBusy(true); setError("");
-    try {
-      setJob(await retryBackgroundJob(job.jobId));
-      setNotice("已重试原规划任务；沿用原教材范围与生成设置，已完成课时保持不变。");
-    } catch (requestError) {
-      setError(coursewareErrorMessage(requestError, "规划任务重试未能启动，请重新读取状态。"));
-    } finally { setBusy(false); }
+  const retrySource = () => retryFailedJob(
+    "source",
+    "已重试原来源任务；继续使用原页码范围和已识别页面。",
+    "来源任务重试未能启动，请重新读取状态。",
+  );
+
+  const retryPlan = () => {
+    if (!plan || plan.status === "approved") return;
+    return retryFailedJob(
+      "plan",
+      "已重试原规划任务；沿用原教材范围与生成设置，已完成课时保持不变。",
+      "规划任务重试未能启动，请重新读取状态。",
+    );
   };
 
   return {
-    retryAutomatic,
-    retrySource,
-    retryPlan,
+    retryAutomatic, retrySource, retryPlan,
     automaticGeneration: params.get("mode") === "automatic" || Boolean(plan?.generationAudit?.automaticGeneration),
     uploadId, chapterId, profiles, profilesLoading, profilesLoaded, profilesError, uploads, chapters, upload, uploadError, chaptersError, chapter, plan, documents,
     documentsLoaded, documentsError, uploadDocuments, uploadDocumentErrors, uploadDocumentsLoading, reloadUploadCourseware, reloadMaterialLists,
