@@ -14,6 +14,7 @@ def http_call(
     fn: Callable[..., Any],
     *args: Any,
     permission_status: int = 403,
+    value_error_status: int = 409,
     integrity_detail: str | None = None,
     runtime_error_status: int | None = None,
     **kwargs: Any,
@@ -29,7 +30,7 @@ def http_call(
             raise
         raise HTTPException(status_code=409, detail=integrity_detail) from error
     except ValueError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
+        raise HTTPException(status_code=value_error_status, detail=str(error)) from error
     except RuntimeError as error:
         if runtime_error_status is None:
             raise
