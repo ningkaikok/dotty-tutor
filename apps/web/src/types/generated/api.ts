@@ -3546,6 +3546,11 @@ export interface components {
         };
         /** Body_import_mistake_api_mistakes_import_post */
         Body_import_mistake_api_mistakes_import_post: {
+            /**
+             * Autoconfirm
+             * @default false
+             */
+            autoConfirm: boolean;
             /** File */
             file: string;
             /** Learnerid */
@@ -3578,6 +3583,11 @@ export interface components {
         };
         /** Body_queue_mistake_import_api_mistakes_import_jobs_post */
         Body_queue_mistake_import_api_mistakes_import_jobs_post: {
+            /**
+             * Autoconfirm
+             * @default false
+             */
+            autoConfirm: boolean;
             /** Captureid */
             captureId: string;
             /** File */

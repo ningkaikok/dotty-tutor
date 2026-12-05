@@ -177,6 +177,16 @@ def build_mistake_registry(
                 raise RetryableJobError(f"错题识别图片暂未能持久化：{type(error).__name__}") from error
         check("final_write_before")
         question = payload_data.get("question", {})
+        from mistake_recognition import should_auto_confirm_mistake
+
+        auto_confirmed = bool(payload.get("autoConfirm")) and should_auto_confirm_mistake(
+            payload_data,
+            ocr_run,
+            model_run,
+            has_manual_source_text=bool(str(payload.get("sourceText") or "").strip()),
+        )
+        detected_answer = str(ocr_run.get("detectedStudentAnswer") or "").strip()
+        effective_original_answer = str(payload.get("originalAnswer") or "").strip() or detected_answer
         now = time.time()
         item_data = {
             "mistakeId": mistake_id,
@@ -189,12 +199,12 @@ def build_mistake_registry(
             "guideCards": guide_cards,
             "ocrRun": ocr_run,
             "modelRun": model_run,
-            "originalAnswer": str(payload.get("originalAnswer") or ""),
-            "subject": "数学",
-            "gradeBand": "初中",
+            "originalAnswer": effective_original_answer,
+            "subject": str(question.get("subject") or "数学"),
+            "gradeBand": str(question.get("gradeBand") or "初中"),
             "chapter": str(question.get("chapter") or "待确认"),
             "knowledgePoint": str(question.get("knowledgePoint") or "待确认"),
-            "status": "pending_confirmation",
+            "status": "unmastered" if auto_confirmed else "pending_confirmation",
             "createdAt": now,
             "updatedAt": now,
         }

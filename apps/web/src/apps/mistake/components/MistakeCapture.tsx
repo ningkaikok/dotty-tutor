@@ -192,7 +192,7 @@ export function MistakeCapture({ onCreated }: MistakeCaptureProps) {
       } catch {
         // Local storage is optional; retrying in this tab still reuses stableCaptureId.
       }
-      const queued = await queueMistakeImport(cropped, stableCaptureId, { sourceText, originalAnswer, learnerId });
+      const queued = await queueMistakeImport(cropped, stableCaptureId, { sourceText, originalAnswer, learnerId, autoConfirm: true });
       if (!isCurrentScope()) return;
       setManualRetries(0);
       setJob(queued);
@@ -244,9 +244,9 @@ export function MistakeCapture({ onCreated }: MistakeCaptureProps) {
   return (
     <section className="mistake-capture-page">
       <div className="mistake-section-heading">
-        <span className="eyebrow">第 1 步 · 拍照</span>
+        <span className="eyebrow">即拍即讲</span>
         <h1>拍下这道错题</h1>
-        <p>尽量保持图片清晰、平整，只保留一道完整题目和必要题图。</p>
+        <p>把原题和你的手写过程一起拍进去，AI 会直接读图并开始辅导；只有图片模糊时才需要你核对。</p>
       </div>
 
       <input
@@ -272,7 +272,8 @@ export function MistakeCapture({ onCreated }: MistakeCaptureProps) {
         </>
       )}
 
-      <section className="mistake-capture-details">
+      <details className="mistake-capture-details">
+        <summary>补充答案或题干文字（可选）</summary>
         <TextAreaField
           label={<>你当时写的答案 <small>可选</small></>}
           value={originalAnswer}
@@ -280,12 +281,12 @@ export function MistakeCapture({ onCreated }: MistakeCaptureProps) {
           placeholder="例如：我算出 x = 2，或上传照片后在这里补充步骤"
         />
         <TextAreaField
-          label={<>题目文字 <small>可选，用于 OCR 不可用或图片不清晰时</small></>}
+          label={<>题目文字 <small>可选，用于图片不清晰时补充</small></>}
           value={sourceText}
           onChange={(event) => setSourceText(event.target.value)}
-          placeholder="可以直接粘贴题干；留空时由 OCR 自动识别"
+          placeholder="可以直接粘贴题干；留空时由 AI 直接读图识别"
         />
-      </section>
+      </details>
 
       {error && <Notice tone="danger">{error}</Notice>}
       {job && (
@@ -312,9 +313,9 @@ export function MistakeCapture({ onCreated }: MistakeCaptureProps) {
         disabled={!file || Boolean(job && ["queued", "running"].includes(job.status))}
         onClick={() => void submit()}
       >
-        {loading ? "正在加入队列…" : "加入识别队列"}
+        {loading ? "正在识别并准备辅导…" : "拍好了，直接问 AI"}
       </Button>
-      {loading && <p className="mistake-loading-note">OCR 与结构化模型会在后台处理，页面刷新后可恢复任务。</p>}
+      {loading && <p className="mistake-loading-note">AI 正在读图并准备辅导，页面刷新后仍可自动恢复。</p>}
     </section>
   );
 }

@@ -257,6 +257,7 @@ mistake_recognizer = build_mistake_recognizer(
     resolve_ocr_text=resolve_ocr_text,
     generate_lesson=generate_lesson,
     build_content_blocks=build_question_content_blocks,
+    model_runtime=generation_runtime,
 )
 app.include_router(build_mistake_router(
     store=mistake_store,

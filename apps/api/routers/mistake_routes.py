@@ -17,6 +17,7 @@ from domain.contracts.mistake import MistakeArchiveRequest, MistakeConfirmation
 from domain.questions.student_view import student_mistake_item
 from infrastructure.files.file_storage import FileStorageError
 from infrastructure.runtime.job_snapshot import current_job_runtime_snapshot
+from mistake_recognition import should_auto_confirm_mistake
 from observability import log_event
 
 MAX_MISTAKE_IMAGE_BYTES = 10 * 1024 * 1024
@@ -81,6 +82,7 @@ def build_mistake_router(
         sourceText: str = Form(default="", max_length=20_000),
         originalAnswer: str = Form(default="", max_length=2_000),
         learnerId: str | None = Form(default=None, min_length=1, max_length=128),
+        autoConfirm: bool = Form(default=False),
     ) -> dict[str, Any]:
         learnerId = learner_for_request(request, learnerId)
         filename, suffix, content_type, content = await _read_mistake_image(file)
@@ -105,6 +107,11 @@ def build_mistake_router(
 
         question = payload.get("question", {})
         persist_or_503(learnerId, mistake_id, directory, "错题识别素材")
+        auto_confirmed = autoConfirm and should_auto_confirm_mistake(
+            payload, ocr_run, model_run, has_manual_source_text=bool(sourceText.strip()),
+        )
+        detected_answer = str(ocr_run.get("detectedStudentAnswer") or "").strip()
+        effective_original_answer = originalAnswer.strip() or detected_answer
         now = time.time()
         item = store.create({
             "mistakeId": mistake_id,
@@ -117,12 +124,12 @@ def build_mistake_router(
             "guideCards": guide_cards,
             "ocrRun": ocr_run,
             "modelRun": model_run,
-            "originalAnswer": originalAnswer,
-            "subject": "数学",
-            "gradeBand": "初中",
+            "originalAnswer": effective_original_answer,
+            "subject": str(question.get("subject") or "数学"),
+            "gradeBand": str(question.get("gradeBand") or "初中"),
             "chapter": str(question.get("chapter") or "待确认"),
             "knowledgePoint": str(question.get("knowledgePoint") or "待确认"),
-            "status": "pending_confirmation",
+            "status": "unmastered" if auto_confirmed else "pending_confirmation",
             "createdAt": now,
             "updatedAt": now,
         })
@@ -131,6 +138,7 @@ def build_mistake_router(
             mistake_id=mistake_id,
             ocr_provider=ocr_run.get("provider"),
             model_provider=model_run.get("provider"),
+            auto_confirmed=auto_confirmed,
         )
         return student_mistake_item(item)
 
@@ -142,6 +150,7 @@ def build_mistake_router(
         originalAnswer: str = Form(default="", max_length=2_000),
         learnerId: str | None = Form(default=None, min_length=1, max_length=128),
         captureId: str = Form(..., min_length=1, max_length=128),
+        autoConfirm: bool = Form(default=False),
     ) -> dict[str, Any]:
         """Persist the capture and enqueue OCR/model work on the shared Worker."""
         learnerId = learner_for_request(request, learnerId)
@@ -175,6 +184,7 @@ def build_mistake_router(
                     "contentType": content_type or "application/octet-stream",
                     "sourceText": sourceText,
                     "originalAnswer": originalAnswer,
+                    "autoConfirm": bool(autoConfirm),
                     "sourcePath": f"mistakes/{mistake_id}/{job_id}/{source_path.name}",
                     "jobId": job_id,
                     "runtimeSnapshot": current_job_runtime_snapshot(),

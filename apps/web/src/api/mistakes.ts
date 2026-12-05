@@ -3,21 +3,30 @@ import type { BackgroundJob } from "../types/textbook";
 import { apiGet, apiSend, enc, parse, qs } from "./client";
 import { currentLearnerId } from "./identity";
 
-function mistakeForm(file: File, input: { sourceText?: string; originalAnswer?: string; learnerId?: string }, captureId?: string) {
+function mistakeForm(
+  file: File,
+  input: { sourceText?: string; originalAnswer?: string; learnerId?: string; autoConfirm?: boolean },
+  captureId?: string,
+) {
   const body = new FormData();
   body.append("file", file);
   if (captureId !== undefined) body.append("captureId", captureId);
   body.append("sourceText", input.sourceText ?? "");
   body.append("originalAnswer", input.originalAnswer ?? "");
   body.append("learnerId", input.learnerId ?? currentLearnerId());
+  if (input.autoConfirm) body.append("autoConfirm", "true");
   return body;
 }
 
-export const importMistake = (file: File, input: { sourceText?: string; originalAnswer?: string; learnerId?: string } = {}) =>
-  fetch("/api/mistakes/import", { method: "POST", body: mistakeForm(file, input) }).then((r) => parse<MistakeItem>(r));
+export const importMistake = (
+  file: File,
+  input: { sourceText?: string; originalAnswer?: string; learnerId?: string; autoConfirm?: boolean } = {},
+) => fetch("/api/mistakes/import", { method: "POST", body: mistakeForm(file, input) }).then((r) => parse<MistakeItem>(r));
 
 export const queueMistakeImport = (
-  file: File, captureId: string, input: { sourceText?: string; originalAnswer?: string; learnerId?: string } = {},
+  file: File,
+  captureId: string,
+  input: { sourceText?: string; originalAnswer?: string; learnerId?: string; autoConfirm?: boolean } = {},
 ) => fetch("/api/mistakes/import-jobs", { method: "POST", body: mistakeForm(file, input, captureId) })
   .then((r) => parse<BackgroundJob<MistakeItem> & { captureId: string }>(r));
 

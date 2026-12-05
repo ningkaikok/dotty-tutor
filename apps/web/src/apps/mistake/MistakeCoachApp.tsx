@@ -199,7 +199,11 @@ export function MistakeCoachApp() {
           onCreated={(item) => {
             if (item.learnerId !== learnerId || learnerIdAtRender.current !== learnerId) return;
             setSelectedForLearner(item);
-            open(`/mistakes/${item.mistakeId}/confirm`);
+            if (item.status === "unmastered") {
+              open(`/mistakes/${item.mistakeId}/tutor`);
+            } else {
+              open(`/mistakes/${item.mistakeId}/confirm`);
+            }
           }}
         />
       )}

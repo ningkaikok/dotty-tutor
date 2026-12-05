@@ -1127,9 +1127,10 @@ test.describe("产品入口", () => {
     });
     await expect(page.getByRole("region", { name: "裁切错题图片" })).toBeVisible();
     await page.getByLabel("裁去上方").fill("5");
+    await page.getByText("补充答案或题干文字（可选）").click();
     await page.getByLabel(/你当时写的答案/).fill("x = 1");
     await page.getByLabel(/题目文字/).fill("解方程 x + 1 = 3");
-    await page.getByRole("button", { name: "加入识别队列" }).click();
+    await page.getByRole("button", { name: "拍好了，直接问 AI" }).click();
 
     await expect(page).toHaveURL(/\/mistakes\/mistake-pw-1\/confirm$/);
     await expect(page.getByRole("heading", { name: "确认题目" })).toBeVisible();

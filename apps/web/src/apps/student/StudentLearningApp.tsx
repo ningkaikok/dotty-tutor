@@ -133,22 +133,40 @@ export function StudentLearningApp() {
           </p>
         </div>
 
-        {!loading && nextLearningAction && nextLearningAction.kind !== "none" && (
-          <section className="student-continuous-entry" aria-label="连续学习入口">
-            <div>
-              <span className="eyebrow">下一项推荐</span>
-              <h2>{nextLearningAction.title || "继续学习"}</h2>
-              <p>按已保存的作答、订正和复习进度继续，完成当前任务后自动准备下一项。</p>
-            </div>
-            <Button
-              variant="accent"
-              className="continuous-entry-action"
-              aria-label={`${continuousActionLabel(nextLearningAction.kind, nextLearningAction.learnerStatus)}：${nextLearningAction.title || "下一项学习任务"}`}
-              onClick={() => navigate("/learn/continue")}
-            >
-              {continuousActionLabel(nextLearningAction.kind, nextLearningAction.learnerStatus)}
-            </Button>
-          </section>
+        {!loading && (
+          <div className="student-hero-actions">
+            {nextLearningAction && nextLearningAction.kind !== "none" && (
+              <section className="student-continuous-entry" aria-label="连续学习入口">
+                <div>
+                  <span className="eyebrow">下一项推荐</span>
+                  <h2>{nextLearningAction.title || "继续学习"}</h2>
+                  <p>按已保存的作答、订正和复习进度继续，完成当前任务后自动准备下一项。</p>
+                </div>
+                <Button
+                  variant="accent"
+                  className="continuous-entry-action"
+                  aria-label={`${continuousActionLabel(nextLearningAction.kind, nextLearningAction.learnerStatus)}：${nextLearningAction.title || "下一项学习任务"}`}
+                  onClick={() => navigate("/learn/continue")}
+                >
+                  {continuousActionLabel(nextLearningAction.kind, nextLearningAction.learnerStatus)}
+                </Button>
+              </section>
+            )}
+            <section className="student-continuous-entry student-snap-entry" aria-label="拍照问 AI 入口">
+              <div>
+                <span className="eyebrow">即拍即讲</span>
+                <h2>拍一题问 AI</h2>
+                <p>直接拍下不会的题目和手写过程，AI 读图后立即开讲，无需手工填表。</p>
+              </div>
+              <Button
+                variant="primary"
+                className="continuous-entry-action"
+                onClick={() => navigate("/mistakes/capture")}
+              >
+                拍照问 AI
+              </Button>
+            </section>
+          </div>
         )}
       </section>
 

@@ -431,6 +431,15 @@ class ModelRuntime:
         attach_runtime_config(run, snapshot)
         return model_result.output or {}, run
 
+    def supports_vision(self, selection: ModelSelection | None = None) -> bool:
+        """Return whether the active or specified model declares native vision support."""
+        from infrastructure.runtime.capabilities import capability_for
+
+        selected = selection or self.selection
+        if selected.provider == "mock":
+            return False
+        return "vision" in capability_for(selected.provider, selected.model).capabilities
+
     def generate_json(
         self,
         prompt: str | PromptParts,
@@ -441,6 +450,7 @@ class ModelRuntime:
         task: str | None = None,
         allow_fallback: bool = False,
         timeout_seconds: float | None = None,
+        image_paths: list[Path] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """用当前或显式指定的模型返回满足 Schema 的对象及可追踪运行记录。"""
         stable_chars, dynamic_chars = _prompt_split_chars(prompt)
@@ -458,6 +468,8 @@ class ModelRuntime:
             error_log_level=40,
             allow_fallback=allow_fallback,
             timeout_seconds=timeout_seconds,
+            image_paths=image_paths,
+            include_image_count=bool(image_paths),
             stable_chars=stable_chars,
             dynamic_chars=dynamic_chars,
         )
