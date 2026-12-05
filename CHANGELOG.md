@@ -7,7 +7,7 @@ Semantic Versioning。
 
 ### Added
 
-- 新增后台任务进度 SSE 推送接口 `GET /api/jobs/{job_id}/events` 与语音陪练流式响应接口 `POST /api/voice/sessions/{session_id}/responses/stream`，支持实时推送任务状态变化和模型首字增量输出。
+- 新增后台任务进度 SSE 推送接口 `GET /api/jobs/{job_id}/events` 与语音陪练流式响应接口 `POST /api/voice/sessions/{session_id}/responses/stream`，前端教材导入、批次处理、整卷生成与语音陪练面板已默认接入流式推送并保留自动回退。
 
 ### Changed
 

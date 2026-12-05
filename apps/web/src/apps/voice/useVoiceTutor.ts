@@ -6,8 +6,8 @@ import {
   confirmVoiceTranscript,
   createVoiceSession,
   getVoiceSession,
-  requestVoiceResponse,
   saveVoiceTranscript,
+  streamVoiceResponse,
   transcribeVoiceAudio,
   type VoiceSession,
   type VoiceSessionCredential,
@@ -116,10 +116,12 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
     mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
     mediaStreamRef.current = null;
   };
+  const [streamingReply, setStreamingReply] = useState("");
   const clearPendingResponse = () => {
     pendingGenerationRef.current = null;
     setPendingGeneration(null);
     responseControllerRef.current = null;
+    setStreamingReply("");
   };
 
   useEffect(() => {
@@ -390,12 +392,18 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
       const claimedGeneration = expectedGeneration + 1;
       pendingGenerationRef.current = claimedGeneration;
       setPendingGeneration(claimedGeneration);
+      setStreamingReply("");
       const controller = new AbortController();
       responseControllerRef.current = controller;
-      const result = await requestVoiceResponse(
+      const result = await streamVoiceResponse(
         credential,
         { turnId: crypto.randomUUID(), transcriptRevision: revision, expectedGeneration },
-        controller.signal,
+        {
+          signal: controller.signal,
+          onDelta: (delta) => {
+            if (mountedRef.current) setStreamingReply((prev) => prev + delta);
+          },
+        },
       );
       clearPendingResponse();
       if (!mountedRef.current) return;
@@ -449,6 +457,6 @@ export function useVoiceTutor(props: VoiceTutorPanelProps) {
     startRecording, stopRecording, busy, speaking, stopTutorSpeech, recognizing, transcribeInBrowser,
     transcribeWithServer, selectAudioFile, transcript, setTranscript,
     setTranscriptSource, setBrowserConfidence, browserConfidence, savedDraft, savedConfidence: savedDraft?.confidence,
-    error, setError, notice, confirmAndRespond, cancelResponse, pendingGeneration,
+    error, setError, notice, confirmAndRespond, cancelResponse, pendingGeneration, streamingReply,
   };
 }
