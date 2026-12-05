@@ -16,18 +16,18 @@ from infrastructure.runtime.capabilities import annotate_model_entry, eligible_f
 from infrastructure.runtime.model_runtime import CALLABLE_PROVIDERS, ModelRuntime
 
 _MISSING_JOB_RECOVERY_GRACE_SECONDS = 60
+_PRIMITIVE_SCHEMA_TYPES: tuple[tuple[type, str], ...] = (
+    (bool, "boolean"),
+    (int, "integer"),
+    (float, "number"),
+    (str, "string"),
+)
 
 
 class QualityReviewRunsService:
     """Run small paired evaluations without changing global model selection."""
 
-    def __init__(
-        self,
-        store: Any,
-        review_store: Any,
-        runtime: ModelRuntime,
-        jobs: Any,
-    ) -> None:
+    def __init__(self, store: Any, review_store: Any, runtime: ModelRuntime, jobs: Any) -> None:
         self.store = store
         self.review_store = review_store
         self.runtime = runtime
@@ -35,16 +35,17 @@ class QualityReviewRunsService:
 
     def model_catalog(self) -> dict[str, Any]:
         """List only configured, non-mock models that this API can actually call."""
-        providers = self.runtime.providers()
         catalog = []
-        for provider in providers:
+        for provider in self.runtime.providers():
             if provider["id"] not in CALLABLE_PROVIDERS:
                 continue
             models = self._text_generation_models(provider)
             available = bool(provider["available"]) and bool(models)
-            detail = provider["detail"]
-            if provider["available"] and not models:
-                detail = "未检测到可生成文本的模型；embedding-only 模型不能用于此任务"
+            detail = (
+                "未检测到可生成文本的模型；embedding-only 模型不能用于此任务"
+                if provider["available"] and not models
+                else provider["detail"]
+            )
             catalog.append({
                 "provider": provider["id"],
                 "label": provider["label"],
@@ -91,23 +92,19 @@ class QualityReviewRunsService:
 
         now = time.time()
         run_id = uuid.uuid4().hex
-        baseline = dict(payload["baseline"])
-        candidate = dict(payload["candidate"])
+        baseline, candidate = dict(payload["baseline"]), dict(payload["candidate"])
         assigned: list[dict[str, Any]] = []
         for ordinal, snapshot in enumerate(snapshots, start=1):
-            # A random run ID salts the reproducible hash: each case gets one stable,
-            # unpredictable arm ordering that is reused after refresh/reconnect.
             bit = hashlib.sha256(f"{run_id}:{snapshot['caseId']}".encode()).digest()[0] & 1
-            arm_a = "candidate" if bit else "baseline"
-            arm_b = "baseline" if bit else "candidate"
-            a_selection = candidate if arm_a == "candidate" else baseline
-            b_selection = candidate if arm_b == "candidate" else baseline
+            arm_a, arm_b = ("candidate", "baseline") if bit else ("baseline", "candidate")
+            a_sel = candidate if arm_a == "candidate" else baseline
+            b_sel = candidate if arm_b == "candidate" else baseline
             assigned.append({
                 "caseId": snapshot["caseId"],
-                "aProvider": a_selection["provider"],
-                "aModel": a_selection["model"],
-                "bProvider": b_selection["provider"],
-                "bModel": b_selection["model"],
+                "aProvider": a_sel["provider"],
+                "aModel": a_sel["model"],
+                "bProvider": b_sel["provider"],
+                "bModel": b_sel["model"],
                 "caseValues": {
                     "run_id": run_id,
                     "case_id": snapshot["caseId"],
@@ -130,8 +127,6 @@ class QualityReviewRunsService:
             if previous_job is not None:
                 previous_job_terminal = previous_job["status"] in {"succeeded", "failed", "cancelled"}
             else:
-                # Do not steal the active slot during the brief transaction gap
-                # between persisting the run and enqueuing its shared Job.
                 previous_run = self.store.get_run(active_run_id)
                 previous_job_terminal = (
                     previous_run is None
@@ -154,10 +149,7 @@ class QualityReviewRunsService:
             "deadlineAt": now + payload["totalBudgetSeconds"],
         }
         self.store.create_run(
-            run,
-            assigned,
-            expected_active_run_id=active_run_id,
-            previous_job_terminal=previous_job_terminal,
+            run, assigned, expected_active_run_id=active_run_id, previous_job_terminal=previous_job_terminal,
         )
         try:
             self.jobs.create_job(
@@ -169,52 +161,38 @@ class QualityReviewRunsService:
                 now=now,
             )
         except Exception:
-            self.store.fail_queued_run(
-                run_id,
-                error={"type": "EnqueueFailed", "message": "共享后台任务未能入队"},
-                now=now,
-            )
+            self.store.fail_queued_run(run_id, error={"type": "EnqueueFailed", "message": "共享后台任务未能入队"}, now=now)
             raise
         return self.get_run(run_id, actor)
 
     def list_runs(self, actor: dict[str, Any]) -> dict[str, Any]:
-        rows = self.store.list_runs(created_by=actor["actorId"])
-        return {"items": [self.get_run(item["runId"], actor) for item in rows]}
+        return {"items": [self.get_run(item["runId"], actor) for item in self.store.list_runs(created_by=actor["actorId"])]}
 
     def get_run(self, run_id: str, actor: dict[str, Any]) -> dict[str, Any]:
-        run = self._owned_run(run_id, actor)
-        run = self._effective_run_state(run)
+        run = self._effective_run_state(self._owned_run(run_id, actor))
         ratings = self.store.list_ratings(run_id, actor_id=actor["actorId"])
         rated = {item["caseId"] for item in ratings}
-        cases: list[dict[str, Any]] = []
-        eligible_ids: set[str] = set()
-        for item in run["cases"]:
-            arms = item["arms"]
-            a = arms.get("A", {})
-            b = arms.get("B", {})
-            if a.get("status") == "succeeded" and b.get("status") == "succeeded":
-                eligible_ids.add(item["caseId"])
-            cases.append({
-                **{key: value for key, value in item.items() if key not in {"armAModelSlot", "armBModelSlot"}},
-                "arms": dict(arms),
-            })
+        eligible_ids = {
+            item["caseId"]
+            for item in run["cases"]
+            if item["arms"].get("A", {}).get("status") == "succeeded"
+            and item["arms"].get("B", {}).get("status") == "succeeded"
+        }
         reveal_models = bool(eligible_ids) and eligible_ids.issubset(rated)
-        for case in cases:
-            case["arms"] = {
-                key: self._public_arm(value, reveal_model=reveal_models)
-                for key, value in case["arms"].items()
+        cases = [
+            {
+                **{k: v for k, v in item.items() if k not in {"armAModelSlot", "armBModelSlot"}},
+                "arms": {k: self._public_arm(v, reveal_model=reveal_models) for k, v in item["arms"].items()},
             }
-        public = {
-            **{key: value for key, value in run.items() if key not in {"baseline", "candidate"}},
+            for item in run["cases"]
+        ]
+        return {
+            **{k: v for k, v in run.items() if k not in {"baseline", "candidate"}},
             "cases": cases,
             "ratings": ratings,
             "blind": not reveal_models,
-            "models": (
-                {"baseline": run["baseline"], "candidate": run["candidate"]}
-                if reveal_models else None
-            ),
+            "models": {"baseline": run["baseline"], "candidate": run["candidate"]} if reveal_models else None,
         }
-        return public
 
     def cancel_run(self, run_id: str, actor: dict[str, Any]) -> dict[str, Any]:
         self._owned_run(run_id, actor)
@@ -222,17 +200,13 @@ class QualityReviewRunsService:
         if job is not None and job["status"] in {"succeeded", "failed"}:
             return {"accepted": False, "run": self.get_run(run_id, actor)}
         changed = self.store.request_cancel(run_id)
-        if changed and (job is None or job["status"] not in {"cancelled"}):
+        if changed and (job is None or job["status"] != "cancelled"):
             self.jobs.request_cancel(run_id)
         return {"accepted": changed, "run": self.get_run(run_id, actor)}
 
     def rate_case(self, run_id: str, payload: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
         run = self._owned_run(run_id, actor)
-        self.store.add_rating({
-            **payload,
-            "runId": run_id,
-            "actor": actor,
-        })
+        self.store.add_rating({**payload, "runId": run_id, "actor": actor})
         return self.get_run(run["runId"], actor)
 
     def statistics(self, run_id: str, actor: dict[str, Any]) -> dict[str, Any]:
@@ -245,18 +219,14 @@ class QualityReviewRunsService:
             case = cases.get(rating["caseId"])
             if not case:
                 continue
-            if case["armAModelSlot"] == "baseline":
-                baseline_pass.append(rating["aPass"])
-                candidate_pass.append(rating["bPass"])
-            else:
-                baseline_pass.append(rating["bPass"])
-                candidate_pass.append(rating["aPass"])
-        paired = paired_binary_difference(baseline_pass, candidate_pass).as_dict() if ratings else None
+            b_val, c_val = (rating["aPass"], rating["bPass"]) if case["armAModelSlot"] == "baseline" else (rating["bPass"], rating["aPass"])
+            baseline_pass.append(b_val)
+            candidate_pass.append(c_val)
         return {
             "runId": run_id,
             "ratingCount": len(ratings),
             "identityVerified": bool(actor["identityVerified"]),
-            "exploratoryPairedBinary": paired,
+            "exploratoryPairedBinary": paired_binary_difference(baseline_pass, candidate_pass).as_dict() if ratings else None,
             "formalRankingAvailable": False,
             "rankingBlockers": [
                 "单次运行最多6案，尚未达到至少50个独立人工评分案例的基准门槛",
@@ -267,10 +237,9 @@ class QualityReviewRunsService:
 
     def gold_export(self) -> dict[str, Any]:
         """Return only validator-approved human gold; never promote client labels."""
-        cases = self._all_review_cases()
         records: list[dict[str, Any]] = []
         blocked: list[dict[str, str]] = []
-        for case in cases:
+        for case in self._all_review_cases():
             record = self._gold_record(case)
             if record is None:
                 blocked.append({"caseId": str(case.get("caseId", "")), "reason": self._gold_block_reason(case)})
@@ -288,14 +257,12 @@ class QualityReviewRunsService:
         }
 
     def _all_review_cases(self) -> list[dict[str, Any]]:
-        packages = self.review_store.list_packages()
-        result: list[dict[str, Any]] = []
-        for package in packages:
-            for item in self.review_store.list_cases(package["packageId"])["items"]:
-                case = self.review_store.get_case(item["caseId"])
-                if case is not None:
-                    result.append(case)
-        return result
+        return [
+            case
+            for package in self.review_store.list_packages()
+            for item in self.review_store.list_cases(package["packageId"])["items"]
+            if (case := self.review_store.get_case(item["caseId"])) is not None
+        ]
 
     @staticmethod
     def _gold_block_reason(case: dict[str, Any]) -> str:
@@ -326,14 +293,12 @@ class QualityReviewRunsService:
         }
         if len(reviewers) < 2:
             return None
-        source = case.get("source", {})
-        inputs = revision.get("input", {})
-        expected = revision.get("expected", {})
-        if not isinstance(source, dict) or not isinstance(inputs, dict) or not isinstance(expected, dict):
+        source, inputs, expected = case.get("source", {}), revision.get("input", {}), revision.get("expected", {})
+        if not all(isinstance(x, dict) for x in (source, inputs, expected)):
             return None
-        required = ("taskDimension", "redactedInput", "rubric", "strata", "redaction")
-        if any(key not in inputs for key in required) or not source.get("license"):
+        if any(key not in inputs for key in ("taskDimension", "redactedInput", "rubric", "strata", "redaction")) or not source.get("license"):
             return None
+        sorted_reviewers = sorted(reviewers)
         return {
             "caseId": case["caseId"],
             "taskDimension": inputs["taskDimension"],
@@ -344,8 +309,8 @@ class QualityReviewRunsService:
             "license": source["license"],
             "redaction": inputs["redaction"],
             "annotatorId": author,
-            "reviewerId": sorted(reviewers)[0],
-            "reviewerIds": sorted(reviewers),
+            "reviewerId": sorted_reviewers[0],
+            "reviewerIds": sorted_reviewers,
             "reviewedRecordVersion": int(revision["recordVersion"]),
             "sourceFingerprint": fingerprints[0],
             "inputFingerprint": fingerprints[1],
@@ -369,38 +334,60 @@ class QualityReviewRunsService:
 
     @staticmethod
     def _text_generation_models(provider: dict[str, Any]) -> list[str]:
-        """Use the shared capability catalog for both model discovery and run validation."""
         provider_id = str(provider.get("id", ""))
         models = provider.get("models", [])
         if not isinstance(models, list):
             return []
         return [
-            model
-            for model in models
-            if isinstance(model, str)
-            and eligible_for_role(annotate_model_entry(provider_id, model), "generation")
+            model for model in models
+            if isinstance(model, str) and eligible_for_role(annotate_model_entry(provider_id, model), "generation")
         ]
+
+    @staticmethod
+    def _build_arm_result(
+        *,
+        status: str,
+        selection: dict[str, str],
+        runtime_run: dict[str, Any],
+        started: float,
+        output: Any = None,
+        error: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        usage = runtime_run.get("usage") or {}
+        return {
+            "status": status,
+            "actualProvider": runtime_run.get("actualProvider", selection["provider"]),
+            "actualModel": runtime_run.get("actualModel", selection["model"]),
+            "output": output,
+            "durationMs": runtime_run.get("durationMs", round((time.perf_counter() - started) * 1000, 1)),
+            "promptTokens": usage.get("promptTokens"),
+            "outputTokens": usage.get("outputTokens"),
+            "error": error,
+        }
 
     def run_job(self, payload: dict[str, Any], cancellation_check: Any) -> dict[str, Any]:
         """Execute one fixed-budget run inside the shared leased JobWorker."""
         run_id = str(payload.get("runId", ""))
+
+        def abort_if_cancelled() -> None:
+            if cancellation_check():
+                self._cancel_run(run_id)
+                raise JobCancelled()
+
         run = self.store.get_run(run_id)
         if run is None:
             raise TerminalJobError("模型运行记录不存在")
-        if cancellation_check():
-            self._cancel_run(run_id)
-            raise JobCancelled()
+        abort_if_cancelled()
         if not self.store.start_run(run_id):
             current = self.store.get_run(run_id)
             if current is not None and current["status"] == "cancelled":
                 raise JobCancelled()
             if current is not None and current["status"] == "queued":
                 expired = current["deadlineAt"] <= time.time()
-                error = {
+                self.store.fail_queued_run(run_id, error={
                     "type": "RunBudgetExceeded" if expired else "RunStartRejected",
                     "message": "任务排队期间已超过总时间预算" if expired else "共享任务无法启动",
-                }
-                self.store.fail_queued_run(run_id, error=error)
+                })
             raise TerminalJobError("模型运行未能开始")
 
         run = self.store.get_run(run_id)
@@ -410,13 +397,9 @@ class QualityReviewRunsService:
         try:
             for case in run["cases"]:
                 for arm in ("A", "B"):
-                    if cancellation_check():
-                        self._cancel_run(run_id)
-                        raise JobCancelled()
-                    current = self.store.get_run(run_id)
-                    if current is None:
+                    abort_if_cancelled()
+                    if self.store.get_run(run_id) is None:
                         raise TerminalJobError("模型运行记录不存在")
-
                     remaining = min(run["perCallTimeoutSeconds"], run["deadlineAt"] - time.time())
                     if remaining <= 0:
                         if self.store.mark_arm_running(run_id, case["caseId"], arm):
@@ -433,8 +416,7 @@ class QualityReviewRunsService:
                             raise JobCancelled()
                         continue
 
-                    slot = case[f"arm{arm}ModelSlot"]
-                    selection = run[slot]
+                    selection = run[case[f"arm{arm}ModelSlot"]]
                     started = time.perf_counter()
                     try:
                         output, runtime_run = self.runtime.generate_json_as(
@@ -448,39 +430,24 @@ class QualityReviewRunsService:
                         )
                         if not _matches_template(output, case["snapshot"]["expected"]):
                             raise ValueError("模型输出结构不符合冻结案例要求")
-                        latest = self.store.get_run(run_id) or run
-                        cancelled = cancellation_check() or latest["cancelRequested"]
-                        usage = runtime_run.get("usage") or {}
-                        value = {
-                            "status": "cancelled" if cancelled else "succeeded",
-                            "actualProvider": runtime_run.get("actualProvider", selection["provider"]),
-                            "actualModel": runtime_run.get("actualModel", selection["model"]),
-                            "output": None if cancelled else output,
-                            "durationMs": runtime_run.get("durationMs", round((time.perf_counter() - started) * 1000, 1)),
-                            "promptTokens": usage.get("promptTokens"),
-                            "outputTokens": usage.get("outputTokens"),
-                            "error": ({
-                                "type": "UserCancelled",
-                                "message": "模型返回时运行已取消；该输出不参与评分",
-                            } if cancelled else None),
-                        }
-                    except Exception as error:  # ModelRuntime is the external boundary.
-                        runtime_run = getattr(error, "runtime_run", None) or {}
-                        latest = self.store.get_run(run_id) or run
-                        cancelled = cancellation_check() or latest["cancelRequested"]
-                        usage = runtime_run.get("usage") or {}
-                        value = {
-                            "status": "cancelled" if cancelled else "failed",
-                            "actualProvider": runtime_run.get("actualProvider", selection["provider"]),
-                            "actualModel": runtime_run.get("actualModel", selection["model"]),
-                            "durationMs": runtime_run.get("durationMs", round((time.perf_counter() - started) * 1000, 1)),
-                            "promptTokens": usage.get("promptTokens"),
-                            "outputTokens": usage.get("outputTokens"),
-                            "error": {
-                                "type": type(error).__name__,
-                                "message": "模型样本失败；请检查模型配置或重试",
-                            },
-                        }
+                        cancelled = cancellation_check() or (self.store.get_run(run_id) or run)["cancelRequested"]
+                        value = self._build_arm_result(
+                            status="cancelled" if cancelled else "succeeded",
+                            selection=selection,
+                            runtime_run=runtime_run,
+                            started=started,
+                            output=None if cancelled else output,
+                            error={"type": "UserCancelled", "message": "模型返回时运行已取消；该输出不参与评分"} if cancelled else None,
+                        )
+                    except Exception as error:
+                        cancelled = cancellation_check() or (self.store.get_run(run_id) or run)["cancelRequested"]
+                        value = self._build_arm_result(
+                            status="cancelled" if cancelled else "failed",
+                            selection=selection,
+                            runtime_run=getattr(error, "runtime_run", None) or {},
+                            started=started,
+                            error={"type": type(error).__name__, "message": "模型样本失败；请检查模型配置或重试"},
+                        )
                         had_failure = True
                     self.store.save_arm_result(run_id, case["caseId"], arm, value)
                     if value["status"] == "cancelled":
@@ -488,16 +455,11 @@ class QualityReviewRunsService:
                         raise JobCancelled()
                     had_failure = had_failure or value["status"] != "succeeded"
 
-            if cancellation_check():
-                self._cancel_run(run_id)
-                raise JobCancelled()
+            abort_if_cancelled()
             self.store.finish_run(
                 run_id,
                 status="completed",
-                error=(
-                    {"type": "SampleFailures", "message": "失败样本已保留，但不能参与盲评或排名"}
-                    if had_failure else None
-                ),
+                error={"type": "SampleFailures", "message": "失败样本已保留，但不能参与盲评或排名"} if had_failure else None,
             )
             final_run = self.store.get_run(run_id)
             if final_run is not None and final_run["status"] == "cancelled":
@@ -515,10 +477,7 @@ class QualityReviewRunsService:
         run = self.store.get_run(run_id)
         if run is None:
             return
-        safe_error = {
-            "type": type(error).__name__,
-            "message": "共享后台任务未能完成；失败样本不参与评分或排名",
-        }
+        safe_error = {"type": type(error).__name__, "message": "共享后台任务未能完成；失败样本不参与评分或排名"}
         if run["status"] == "queued":
             self.store.fail_queued_run(run_id, error=safe_error)
         elif run["status"] == "running":
@@ -529,18 +488,10 @@ class QualityReviewRunsService:
         if run is None:
             return
         if run["status"] == "queued":
-            self.store.fail_queued_run(
-                run_id,
-                status="cancelled",
-                error={"type": "UserCancelled", "message": "用户取消了尚未开始的运行"},
-            )
+            self.store.fail_queued_run(run_id, status="cancelled", error={"type": "UserCancelled", "message": "用户取消了尚未开始的运行"})
         elif run["status"] == "running":
             self.store.request_cancel(run_id)
-            self.store.finish_run(
-                run_id,
-                status="cancelled",
-                error={"type": "UserCancelled", "message": "用户取消了模型运行"},
-            )
+            self.store.finish_run(run_id, status="cancelled", error={"type": "UserCancelled", "message": "用户取消了模型运行"})
 
     def _effective_run_state(self, run: dict[str, Any]) -> dict[str, Any]:
         """Project a terminal shared-job failure without mutating from a GET request."""
@@ -551,17 +502,12 @@ class QualityReviewRunsService:
             return run
         projected = {**run, "cases": [dict(item, arms=dict(item["arms"])) for item in run["cases"]]}
         if job is None:
-            status = "failed"
-            error = {"type": "WorkerMissing", "message": "共享任务不存在；该运行不能自动重启"}
+            status, error = "failed", {"type": "WorkerMissing", "message": "共享任务不存在；该运行不能自动重启"}
         elif job["status"] == "cancelled":
-            status = "cancelled"
-            error = {"type": "UserCancelled", "message": "共享任务已取消"}
+            status, error = "cancelled", {"type": "UserCancelled", "message": "共享任务已取消"}
         else:
-            status = "failed"
-            error = {"type": "WorkerFailed", "message": "共享 Worker 已结束；未完成样本不参与评分"}
-        projected["status"] = status
-        projected["error"] = error
-        projected["completedAt"] = job.get("completedAt") if job else None
+            status, error = "failed", {"type": "WorkerFailed", "message": "共享 Worker 已结束；未完成样本不参与评分"}
+        projected.update({"status": status, "error": error, "completedAt": job.get("completedAt") if job else None})
         for case in projected["cases"]:
             for arm in case["arms"].values():
                 if arm["status"] in {"pending", "running"}:
@@ -607,19 +553,11 @@ def _schema_from_template(value: Any) -> dict[str, Any]:
             "additionalProperties": False,
         }
     if isinstance(value, list):
-        item_schema = _schema_from_template(value[0]) if value else {}
-        return {"type": "array", "items": item_schema}
-    if isinstance(value, bool):
-        return {"type": "boolean"}
-    if isinstance(value, int):
-        return {"type": "integer"}
-    if isinstance(value, float):
-        return {"type": "number"}
-    if isinstance(value, str):
-        return {"type": "string"}
-    if value is None:
-        return {"type": "null"}
-    return {}
+        return {"type": "array", "items": _schema_from_template(value[0]) if value else {}}
+    for py_type, schema_type in _PRIMITIVE_SCHEMA_TYPES:
+        if isinstance(value, py_type):
+            return {"type": schema_type}
+    return {"type": "null"} if value is None else {}
 
 
 def _matches_template(actual: Any, template: Any) -> bool:

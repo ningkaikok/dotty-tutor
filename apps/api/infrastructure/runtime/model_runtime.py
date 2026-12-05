@@ -39,39 +39,31 @@ from infrastructure.runtime.contracts import (
 from observability import log_event
 
 Provider = Literal["ollama", "codex", "deepseek", "openai_compatible", "mock"]
-# Providers that issue real model calls; jobs and quality comparisons reject anything else.
 CALLABLE_PROVIDERS = frozenset({"ollama", "codex", "deepseek", "openai_compatible"})
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+_IMAGE_MIME_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
 
 
 def openai_compatible_config() -> tuple[str, str, list[str]]:
-    """Read the generic Chat Completions endpoint used for cross-vendor model comparison.
-
-    One endpoint keeps configuration simple: point it at a gateway such as OpenRouter,
-    or at a single vendor (Qwen/Doubao/Gemini/Claude compatibility layers). Read per call
-    so tests and restarts never see a stale module-level value.
-    """
+    """Read the generic Chat Completions endpoint used for cross-vendor model comparison."""
     base_url = os.getenv("OPENAI_COMPATIBLE_BASE_URL", "").strip()
     api_key = os.getenv("OPENAI_COMPATIBLE_API_KEY", "").strip()
-    models = [
-        item.strip()
-        for item in os.getenv("OPENAI_COMPATIBLE_MODELS", "").split(",")
-        if item.strip()
-    ]
+    models = [item.strip() for item in os.getenv("OPENAI_COMPATIBLE_MODELS", "").split(",") if item.strip()]
     return base_url, api_key, models
 
 
 def codex_command() -> str:
-    """返回 Codex CLI 路径。
-
-    macOS 桌面应用可能把 CLI 放在应用资源目录而不是 ``PATH``，因此允许通过
-    ``CODEX_COMMAND`` 显式指定，Docker 中也会据此判断宿主机能力是否可见。
-    """
+    """返回 Codex CLI 路径。"""
     configured = os.getenv("CODEX_COMMAND", "").strip()
     if configured:
         return configured
-    # Desktop installs do not always expose the bundled CLI on PATH.
     return shutil.which("codex") or "/Applications/ChatGPT.app/Contents/Resources/codex"
 
 
@@ -91,9 +83,7 @@ class ModelSelection:
 
 def _prompt_split_chars(prompt: str | PromptParts) -> tuple[int | None, int | None]:
     """返回稳定段/动态段字符数；未切分的调用返回 (None, None)。"""
-    if isinstance(prompt, PromptParts):
-        return len(prompt.stable), len(prompt.dynamic)
-    return None, None
+    return (len(prompt.stable), len(prompt.dynamic)) if isinstance(prompt, PromptParts) else (None, None)
 
 
 def _effective_timeout(requested: float | None, default: float | None) -> float:
@@ -101,28 +91,25 @@ def _effective_timeout(requested: float | None, default: float | None) -> float:
     normal_limit = float(default or 240.0)
     if requested is None:
         return normal_limit
-    if isinstance(requested, bool) or not isinstance(requested, (int, float)):
-        raise ValueError("timeout_seconds must be a finite positive number")
-    if not math.isfinite(float(requested)) or requested <= 0:
+    if isinstance(requested, bool) or not isinstance(requested, (int, float)) or not math.isfinite(float(requested)) or requested <= 0:
         raise ValueError("timeout_seconds must be a finite positive number")
     return min(float(requested), normal_limit)
 
 
-class ModelRuntime:
-    """管理生成模型目录、当前选择和结构化调用。
+def _normalize_attempts(value: Any) -> int:
+    return value if isinstance(value, int) and value > 0 else 1
 
-    Catalog 只读：探测可用性不会改写当前选择，切换模型只能通过显式 ``select``。
-    实际生成前会复制一次选择快照，避免长请求执行期间用户切换下拉框而让日志中的
-    provider/model 与真实调用不一致。
-    """
+
+def _normalize_schema_fallback(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return {"used": bool(value.get("used")), "reason": value.get("reason")}
+    return {"used": False, "reason": None}
+
+
+class ModelRuntime:
+    """管理生成模型目录、当前选择和结构化调用。"""
 
     def __init__(self, *, env_prefix: str = "", metrics_store: Any = None) -> None:
-        """Create a runtime with an independent environment/config namespace.
-
-        ``MODEL_*`` controls content generation. The tutor passes ``TUTOR_*`` so
-        changing the student-facing陪练 model cannot silently alter textbook
-        generation or review jobs.
-        """
         provider_name = f"{env_prefix}MODEL_PROVIDER" if env_prefix else "MODEL_PROVIDER"
         model_name = f"{env_prefix}MODEL_NAME" if env_prefix else "MODEL_NAME"
         self.runtime_name = "tutoring" if env_prefix else "generation"
@@ -134,7 +121,6 @@ class ModelRuntime:
         self._selection_override: ContextVar[ModelSelection | None] = ContextVar(
             f"{self.runtime_name}_selection_override", default=None,
         )
-        # 调用边界指标（roadmap T2）：只追加写入；存储缺失时为 no-op。
         self.metrics_store = metrics_store
 
     @property
@@ -157,30 +143,20 @@ class ModelRuntime:
 
     def ollama_models(self) -> tuple[list[str], str | None]:
         try:
-            request = urllib.request.Request(f"{OLLAMA_BASE_URL}/api/tags")
-            with urllib.request.urlopen(request, timeout=3) as response:
+            with urllib.request.urlopen(urllib.request.Request(f"{OLLAMA_BASE_URL}/api/tags"), timeout=3) as response:
                 payload = json.load(response)
-            models = [item["name"] for item in payload.get("models", []) if item.get("name")]
-            return models, None
+            return [item["name"] for item in payload.get("models", []) if item.get("name")], None
         except (OSError, ValueError, urllib.error.URLError) as error:
             return [], str(error)
 
     def providers(self) -> list[dict[str, Any]]:
-        """探测可用后端，但不修改当前生成模型选择。
-
-        ``models`` 保持字符串列表（既有契约）；能力与健康元数据放在平行的
-        ``modelDetails`` 里，界面和调用方按需取用，互不干扰。
-        """
+        """探测可用后端，但不修改当前生成模型选择。"""
         from infrastructure.runtime.capabilities import annotate_model_entry
 
         local_models, ollama_error = self.ollama_models()
         codex_binary = codex_command()
         codex_available = bool(shutil.which(codex_binary) or Path(codex_binary).is_file())
-        deepseek_models = [
-            item.strip()
-            for item in os.getenv("DEEPSEEK_MODELS", "deepseek-flash").split(",")
-            if item.strip()
-        ]
+        deepseek_models = [item.strip() for item in os.getenv("DEEPSEEK_MODELS", "deepseek-flash").split(",") if item.strip()]
         deepseek_available = bool(os.getenv("DEEPSEEK_API_KEY", "").strip())
         compatible_url, compatible_key, compatible_models = openai_compatible_config()
         compatible_available = bool(compatible_url and compatible_key and compatible_models)
@@ -199,8 +175,8 @@ class ModelRuntime:
                 "models": codex_models(),
                 "detail": (
                     "复用本机 ChatGPT/Codex 登录与套餐额度"
-                    if codex_available else
-                    "当前后端找不到 Codex CLI；请使用宿主机后端或配置 CODEX_COMMAND"
+                    if codex_available
+                    else "当前后端找不到 Codex CLI；请使用宿主机后端或配置 CODEX_COMMAND"
                 ),
             },
             {
@@ -217,8 +193,8 @@ class ModelRuntime:
                 "models": compatible_models,
                 "detail": (
                     "调用 OPENAI_COMPATIBLE_BASE_URL 指向的 Chat Completions 接口"
-                    if compatible_available else
-                    "未配置 OPENAI_COMPATIBLE_BASE_URL、OPENAI_COMPATIBLE_API_KEY 或 OPENAI_COMPATIBLE_MODELS"
+                    if compatible_available
+                    else "未配置 OPENAI_COMPATIBLE_BASE_URL、OPENAI_COMPATIBLE_API_KEY 或 OPENAI_COMPATIBLE_MODELS"
                 ),
             },
             {
@@ -230,26 +206,14 @@ class ModelRuntime:
             },
         ]
         for spec in provider_specs:
-            spec["modelDetails"] = [
-                annotate_model_entry(spec["id"], model) for model in spec["models"]
-            ]
+            spec["modelDetails"] = [annotate_model_entry(spec["id"], model) for model in spec["models"]]
         return provider_specs
 
     def catalog(self) -> dict[str, Any]:
-        """纯读当前选择与可用列表；查询本身不改写进程默认模型。
-
-        旧实现会在 Ollama 探测失败时把选择改写成首个本地模型或 mock：一次下拉框
-        刷新/健康探测就能静默换掉用户正在用的模型，并让后续作业与日志里的
-        provider/model 与用户看到的设置不一致。可用性判断交给显式 ``select``，
-        启动时的默认值仍由环境变量与已保存选择决定。
-        """
-        providers = self.providers()
+        """纯读当前选择与可用列表；查询本身不改写进程默认模型。"""
         return {
-            "selected": {
-                "provider": self.selection.provider,
-                "model": self.selection.model,
-            },
-            "providers": providers,
+            "selected": {"provider": self.selection.provider, "model": self.selection.model},
+            "providers": self.providers(),
         }
 
     def select(self, provider: Provider, model: str) -> dict[str, Any]:
@@ -273,14 +237,13 @@ class ModelRuntime:
         runtime_name: str = "generation",
     ) -> RuntimeConfigSnapshot:
         """Create a content-free snapshot shared by generation and review calls."""
-        timeout = 180.0 if provider == "ollama" else 240.0
         return RuntimeConfigSnapshot.for_model(
             provider,
             model,
             schema=schema,
             prompt=prompt,
             runtime=runtime_name,
-            timeout=timeout,
+            timeout=180.0 if provider == "ollama" else 240.0,
         )
 
     def _record_metric(
@@ -317,8 +280,6 @@ class ModelRuntime:
             "error_type": error_type,
             "provider_attempts": provider_attempts,
             "schema_fallback": schema_fallback,
-            # 未做前缀切分的调用写 None 而不是 0：0 会被平均值当成"稳定段长度为零"，
-            # 把没测过的调用算进分母，直接压低稳定占比。
             "stable_prompt_chars": stable_prompt_chars,
             "dynamic_prompt_chars": dynamic_prompt_chars,
         }
@@ -326,6 +287,146 @@ class ModelRuntime:
             self.metrics_store.record(entry)
         except Exception as record_error:  # noqa: BLE001
             log_event("model.metrics.record_failed", level=30, error=str(record_error)[:200])
+
+    def _dispatch_provider(
+        self,
+        provider: Provider,
+        model: str,
+        prompt: str,
+        schema: dict[str, Any],
+        max_tokens: int,
+        images: list[Path] | None,
+        timeout_seconds: float,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if provider == "ollama":
+            return self._ollama_json(model, prompt, schema, max_tokens, images, timeout_seconds=timeout_seconds)
+        if provider == "deepseek":
+            return self._deepseek_json(model, prompt, schema, max_tokens, images, timeout_seconds=timeout_seconds)
+        if provider == "openai_compatible":
+            return self._openai_compatible_json(model, prompt, schema, max_tokens, images, timeout_seconds=timeout_seconds)
+        return self._codex_json(model, prompt, schema, images, timeout_seconds=timeout_seconds)
+
+    def _execute_json(
+        self,
+        *,
+        provider: Provider,
+        model: str,
+        prompt: str,
+        schema: dict[str, Any],
+        max_tokens: int,
+        runtime_name: str,
+        task_name: str,
+        event_prefix: str,
+        error_prefix: str,
+        error_log_level: int,
+        allow_fallback: bool,
+        timeout_seconds: float | None,
+        image_paths: list[Path] | None = None,
+        include_image_count: bool = False,
+        stable_chars: int | None = None,
+        dynamic_chars: int | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if provider == "mock":
+            raise RuntimeError("Mock 模式不调用模型")
+        images = image_paths if include_image_count else None
+        snapshot = self.config_snapshot(provider, model, schema=schema, prompt=prompt, runtime_name=runtime_name)
+        effective_timeout = _effective_timeout(timeout_seconds, snapshot.timeout)
+        snapshot = replace(snapshot, timeout=effective_timeout)
+        model_request = ModelRequest(
+            task=task_name,
+            provider=provider,
+            model=model,
+            timeout=effective_timeout,
+            allow_fallback=allow_fallback,
+            schema_version=str(snapshot.schema or "unknown"),
+            runtime=runtime_name,
+        )
+        started = time.perf_counter()
+        prompt_chars = len(prompt)
+        image_log: dict[str, Any] = {"image_count": len(images or [])} if include_image_count else {}
+        log_event(
+            f"{event_prefix}.started",
+            provider=provider, model=model, task=model_request.task,
+            allow_fallback=model_request.allow_fallback, schema_version=model_request.schema_version,
+            prompt_chars=prompt_chars, max_output_tokens=max_tokens, **image_log,
+        )
+        try:
+            result, usage = self._dispatch_provider(
+                provider, model, prompt, schema, max_tokens, images, effective_timeout,
+            )
+        except Exception as error:
+            execution_error = (
+                error if isinstance(error, RuntimeExecutionError)
+                else RuntimeExecutionError(f"{error_prefix}：{error}", snapshot=snapshot, cause=error)
+            )
+            duration_ms = round((time.perf_counter() - started) * 1000, 1)
+            model_result = ModelResult.failed(
+                execution_error, actual_provider=provider, actual_model=model, duration_ms=duration_ms,
+            )
+            failed_run = model_result.to_run(
+                model_request,
+                prompt_chars=prompt_chars,
+                max_output_tokens=max_tokens,
+                provider_attempts=self._provider_attempts(error),
+                schema_fallback=self._schema_fallback(error),
+            )
+            attach_runtime_config(failed_run, snapshot)
+            execution_error.runtime_run = failed_run
+            HEALTH_BOOK.mark_failure(provider, model, str(execution_error))
+            self._record_metric(
+                task=task_name, provider=provider, model=model, started=started,
+                status="failed", error_type=type(execution_error).__name__,
+                prompt_chars=prompt_chars, max_tokens=max_tokens,
+                provider_attempts=failed_run["providerAttempts"],
+                schema_fallback=failed_run["schemaFallback"]["used"],
+                stable_prompt_chars=stable_chars, dynamic_prompt_chars=dynamic_chars,
+            )
+            log_event(
+                f"{event_prefix}.failed",
+                level=error_log_level, provider=provider, model=model,
+                actual_provider=model_result.actual_provider, actual_model=model_result.actual_model,
+                fallback=model_result.fallback, task=model_request.task,
+                allow_fallback=model_request.allow_fallback, duration_ms=duration_ms,
+                error_type=type(execution_error).__name__, error=str(execution_error)[:300],
+                exc_info=True, **image_log,
+            )
+            raise execution_error from error
+
+        duration_ms = round((time.perf_counter() - started) * 1000, 1)
+        attempts = self._provider_attempts_from_usage(usage)
+        schema_fb = self._schema_fallback_from_usage(usage)
+        HEALTH_BOOK.mark_success(provider, model)
+        self._record_metric(
+            task=task_name, provider=provider, model=model, started=started,
+            status="succeeded", usage=usage, prompt_chars=prompt_chars, max_tokens=max_tokens,
+            provider_attempts=attempts, schema_fallback=schema_fb["used"],
+            stable_prompt_chars=stable_chars, dynamic_prompt_chars=dynamic_chars,
+        )
+        log_event(
+            f"{event_prefix}.completed",
+            provider=provider, model=model, actual_provider=provider, actual_model=model,
+            fallback=False, task=model_request.task, allow_fallback=model_request.allow_fallback,
+            duration_ms=duration_ms, **image_log,
+        )
+        model_result = ModelResult.succeeded(
+            result,
+            actual_provider=provider,
+            actual_model=model,
+            duration_ms=duration_ms,
+            usage={
+                "promptTokens": usage.get("prompt_tokens") if usage else None,
+                "outputTokens": usage.get("output_tokens") if usage else None,
+            },
+        )
+        run = model_result.to_run(
+            model_request,
+            prompt_chars=prompt_chars,
+            max_output_tokens=max_tokens,
+            provider_attempts=attempts,
+            schema_fallback=schema_fb,
+        )
+        attach_runtime_config(run, snapshot)
+        return model_result.output or {}, run
 
     def generate_json(
         self,
@@ -338,168 +439,25 @@ class ModelRuntime:
         allow_fallback: bool = False,
         timeout_seconds: float | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """用当前或显式指定的模型返回满足 Schema 的对象及可追踪运行记录。
-
-        传入 ``PromptParts`` 时额外记录稳定段/动态段的字符数，用于判断 Prefix Cache
-        是否值得做；显式 ``selection`` 只对当前调用生效，不修改进程级默认选择。
-        ``task`` 覆盖调用任务标签，用于区分陪练评测与普通生成。
-        """
+        """用当前或显式指定的模型返回满足 Schema 的对象及可追踪运行记录。"""
         stable_chars, dynamic_chars = _prompt_split_chars(prompt)
-        prompt = prompt.text if isinstance(prompt, PromptParts) else prompt
-        # Paired model previews use an explicit selection without changing the
-        # process-wide tutoring default used by student requests.
-        selection = selection or ModelSelection(self.selection.provider, self.selection.model)
-        task_name = task or self.runtime_name
-        if selection.provider == "mock":
-            raise RuntimeError("Mock 模式不调用模型")
-        snapshot = self.config_snapshot(
-            selection.provider,
-            selection.model,
+        selected = selection or ModelSelection(self.selection.provider, self.selection.model)
+        return self._execute_json(
+            provider=selected.provider,
+            model=selected.model,
+            prompt=prompt.text if isinstance(prompt, PromptParts) else prompt,
             schema=schema,
-            prompt=prompt,
-            runtime_name=self.runtime_name,
-        )
-        effective_timeout = _effective_timeout(timeout_seconds, snapshot.timeout)
-        snapshot = replace(snapshot, timeout=effective_timeout)
-        model_request = ModelRequest(
-            task=task_name,
-            provider=selection.provider,
-            model=selection.model,
-            timeout=effective_timeout,
-            allow_fallback=allow_fallback,
-            schema_version=str(snapshot.schema or "unknown"),
-            runtime=self.runtime_name,
-        )
-        started = time.perf_counter()
-        prompt_chars = len(prompt)
-        log_event(
-            "model.request.started",
-            provider=selection.provider,
-            model=selection.model,
-            task=model_request.task,
-            allow_fallback=model_request.allow_fallback,
-            schema_version=model_request.schema_version,
-            prompt_chars=prompt_chars,
-            max_output_tokens=max_tokens,
-        )
-        try:
-            if selection.provider == "ollama":
-                result, usage = self._ollama_json(
-                    selection.model, prompt, schema, max_tokens,
-                    timeout_seconds=effective_timeout,
-                )
-            elif selection.provider == "deepseek":
-                result, usage = self._deepseek_json(
-                    selection.model, prompt, schema, max_tokens,
-                    timeout_seconds=effective_timeout,
-                )
-            elif selection.provider == "openai_compatible":
-                result, usage = self._openai_compatible_json(
-                    selection.model, prompt, schema, max_tokens,
-                    timeout_seconds=effective_timeout,
-                )
-            else:
-                result, usage = self._codex_json(
-                    selection.model, prompt, schema,
-                    timeout_seconds=effective_timeout,
-                )
-        except Exception as error:
-            execution_error = error if isinstance(error, RuntimeExecutionError) else RuntimeExecutionError(
-                f"模型调用失败：{error}", snapshot=snapshot, cause=error
-            )
-            model_result = ModelResult.failed(
-                execution_error,
-                actual_provider=selection.provider,
-                actual_model=selection.model,
-                duration_ms=round((time.perf_counter() - started) * 1000, 1),
-            )
-            failed_run = model_result.to_run(
-                model_request,
-                prompt_chars=prompt_chars,
-                max_output_tokens=max_tokens,
-                provider_attempts=self._provider_attempts(error),
-                schema_fallback=self._schema_fallback(error),
-            )
-            attach_runtime_config(failed_run, snapshot)
-            execution_error.runtime_run = failed_run
-            HEALTH_BOOK.mark_failure(
-                selection.provider, selection.model, str(execution_error)
-            )
-            self._record_metric(
-                task=task_name,
-                provider=selection.provider,
-                model=selection.model,
-                started=started,
-                status="failed",
-                error_type=type(execution_error).__name__,
-                prompt_chars=prompt_chars,
-                max_tokens=max_tokens,
-                provider_attempts=failed_run["providerAttempts"],
-                schema_fallback=failed_run["schemaFallback"]["used"],
-                stable_prompt_chars=stable_chars,
-                dynamic_prompt_chars=dynamic_chars,
-            )
-            log_event(
-                "model.request.failed",
-                level=40,
-                provider=selection.provider,
-                model=selection.model,
-                actual_provider=model_result.actual_provider,
-                actual_model=model_result.actual_model,
-                fallback=model_result.fallback,
-                task=model_request.task,
-                allow_fallback=model_request.allow_fallback,
-                duration_ms=round((time.perf_counter() - started) * 1000, 1),
-                error_type=type(execution_error).__name__,
-                error=str(execution_error)[:300],
-                exc_info=True,
-            )
-            raise execution_error from error
-        HEALTH_BOOK.mark_success(selection.provider, selection.model)
-        self._record_metric(
-            task=task_name,
-            provider=selection.provider,
-            model=selection.model,
-            started=started,
-            status="succeeded",
-            usage=usage,
-            prompt_chars=prompt_chars,
             max_tokens=max_tokens,
-            provider_attempts=self._provider_attempts_from_usage(usage),
-            schema_fallback=self._schema_fallback_from_usage(usage)["used"],
-            stable_prompt_chars=stable_chars,
-            dynamic_prompt_chars=dynamic_chars,
+            runtime_name=self.runtime_name,
+            task_name=task or self.runtime_name,
+            event_prefix="model.request",
+            error_prefix="模型调用失败",
+            error_log_level=40,
+            allow_fallback=allow_fallback,
+            timeout_seconds=timeout_seconds,
+            stable_chars=stable_chars,
+            dynamic_chars=dynamic_chars,
         )
-        log_event(
-            "model.request.completed",
-            provider=selection.provider,
-            model=selection.model,
-            actual_provider=selection.provider,
-            actual_model=selection.model,
-            fallback=False,
-            task=model_request.task,
-            allow_fallback=model_request.allow_fallback,
-            duration_ms=round((time.perf_counter() - started) * 1000, 1),
-        )
-        model_result = ModelResult.succeeded(
-            result,
-            actual_provider=selection.provider,
-            actual_model=selection.model,
-            duration_ms=round((time.perf_counter() - started) * 1000, 1),
-            usage={
-                "promptTokens": usage.get("prompt_tokens") if usage else None,
-                "outputTokens": usage.get("output_tokens") if usage else None,
-            },
-        )
-        run = model_result.to_run(
-            model_request,
-            prompt_chars=prompt_chars,
-            max_output_tokens=max_tokens,
-            provider_attempts=self._provider_attempts_from_usage(usage),
-            schema_fallback=self._schema_fallback_from_usage(usage),
-        )
-        attach_runtime_config(run, snapshot)
-        return model_result.output or {}, run
 
     def generate_json_as(
         self,
@@ -513,196 +471,42 @@ class ModelRuntime:
         allow_fallback: bool = False,
         timeout_seconds: float | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """用显式 provider/model 调用模型，供独立审核流程使用。
-
-        该方法不会修改生成模型下拉框的全局选择，避免“切换审核模型”意外影响下一道题。
-        """
-        images = image_paths or []
-        if provider == "mock":
-            raise RuntimeError("Mock 模式不调用模型")
-        snapshot = self.config_snapshot(
-            provider,
-            model,
-            schema=schema,
+        """用显式 provider/model 调用模型，供独立审核流程使用。"""
+        return self._execute_json(
+            provider=provider,
+            model=model,
             prompt=prompt,
-            runtime_name="review",
-        )
-        effective_timeout = _effective_timeout(timeout_seconds, snapshot.timeout)
-        snapshot = replace(snapshot, timeout=effective_timeout)
-        model_request = ModelRequest(
-            task="review",
-            provider=provider,
-            model=model,
-            timeout=effective_timeout,
-            allow_fallback=allow_fallback,
-            schema_version=str(snapshot.schema or "unknown"),
-            runtime="review",
-        )
-        started = time.perf_counter()
-        prompt_chars = len(prompt)
-        log_event(
-            "model.review.started",
-            provider=provider,
-            model=model,
-            task=model_request.task,
-            allow_fallback=model_request.allow_fallback,
-            schema_version=model_request.schema_version,
-            image_count=len(images),
-            prompt_chars=prompt_chars,
-            max_output_tokens=max_tokens,
-        )
-        try:
-            if provider == "ollama":
-                result, usage = self._ollama_json(
-                    model, prompt, schema, max_tokens, images,
-                    timeout_seconds=effective_timeout,
-                )
-            elif provider == "deepseek":
-                result, usage = self._deepseek_json(
-                    model, prompt, schema, max_tokens, images,
-                    timeout_seconds=effective_timeout,
-                )
-            elif provider == "openai_compatible":
-                result, usage = self._openai_compatible_json(
-                    model, prompt, schema, max_tokens, images,
-                    timeout_seconds=effective_timeout,
-                )
-            else:
-                result, usage = self._codex_json(
-                    model, prompt, schema, images,
-                    timeout_seconds=effective_timeout,
-                )
-        except Exception as error:
-            execution_error = error if isinstance(error, RuntimeExecutionError) else RuntimeExecutionError(
-                f"模型审核调用失败：{error}", snapshot=snapshot, cause=error
-            )
-            model_result = ModelResult.failed(
-                execution_error,
-                actual_provider=provider,
-                actual_model=model,
-                duration_ms=round((time.perf_counter() - started) * 1000, 1),
-            )
-            failed_run = model_result.to_run(
-                model_request,
-                prompt_chars=prompt_chars,
-                max_output_tokens=max_tokens,
-                provider_attempts=self._provider_attempts(error),
-                schema_fallback=self._schema_fallback(error),
-            )
-            attach_runtime_config(failed_run, snapshot)
-            execution_error.runtime_run = failed_run
-            HEALTH_BOOK.mark_failure(provider, model, str(execution_error))
-            self._record_metric(
-                task="review",
-                provider=provider,
-                model=model,
-                started=started,
-                status="failed",
-                error_type=type(execution_error).__name__,
-                prompt_chars=prompt_chars,
-                max_tokens=max_tokens,
-                provider_attempts=failed_run["providerAttempts"],
-                schema_fallback=failed_run["schemaFallback"]["used"],
-            )
-            log_event(
-                "model.review.failed",
-                level=30,
-                provider=provider,
-                model=model,
-                actual_provider=model_result.actual_provider,
-                actual_model=model_result.actual_model,
-                fallback=model_result.fallback,
-                task=model_request.task,
-                allow_fallback=model_request.allow_fallback,
-                image_count=len(images),
-                duration_ms=round((time.perf_counter() - started) * 1000, 1),
-                error_type=type(execution_error).__name__,
-                error=str(execution_error)[:300],
-                exc_info=True,
-            )
-            raise execution_error from error
-        HEALTH_BOOK.mark_success(provider, model)
-        self._record_metric(
-            task="review",
-            provider=provider,
-            model=model,
-            started=started,
-            status="succeeded",
-            usage=usage,
-            prompt_chars=prompt_chars,
+            schema=schema,
             max_tokens=max_tokens,
-            provider_attempts=self._provider_attempts_from_usage(usage),
-            schema_fallback=self._schema_fallback_from_usage(usage)["used"],
+            runtime_name="review",
+            task_name="review",
+            event_prefix="model.review",
+            error_prefix="模型审核调用失败",
+            error_log_level=30,
+            allow_fallback=allow_fallback,
+            timeout_seconds=timeout_seconds,
+            image_paths=image_paths or [],
+            include_image_count=True,
         )
-        log_event(
-            "model.review.completed",
-            provider=provider,
-            model=model,
-            actual_provider=provider,
-            actual_model=model,
-            fallback=False,
-            task=model_request.task,
-            allow_fallback=model_request.allow_fallback,
-            image_count=len(images),
-            duration_ms=round((time.perf_counter() - started) * 1000, 1),
-        )
-        model_result = ModelResult.succeeded(
-            result,
-            actual_provider=provider,
-            actual_model=model,
-            duration_ms=round((time.perf_counter() - started) * 1000, 1),
-            usage={
-                "promptTokens": usage.get("prompt_tokens") if usage else None,
-                "outputTokens": usage.get("output_tokens") if usage else None,
-            },
-        )
-        run = model_result.to_run(
-            model_request,
-            prompt_chars=prompt_chars,
-            max_output_tokens=max_tokens,
-            provider_attempts=self._provider_attempts_from_usage(usage),
-            schema_fallback=self._schema_fallback_from_usage(usage),
-        )
-        attach_runtime_config(run, snapshot)
-        return model_result.output or {}, run
 
     @staticmethod
     def _provider_attempts_from_usage(usage: dict[str, Any] | None) -> int:
-        if not isinstance(usage, dict):
-            return 1
-        value = usage.get("providerAttempts", 1)
-        return value if isinstance(value, int) and value > 0 else 1
+        return _normalize_attempts(usage.get("providerAttempts", 1)) if isinstance(usage, dict) else 1
 
     @staticmethod
     def _schema_fallback_from_usage(usage: dict[str, Any] | None) -> dict[str, Any]:
-        if not isinstance(usage, dict):
-            return {"used": False, "reason": None}
-        value = usage.get("schemaFallback")
-        if isinstance(value, dict):
-            return {"used": bool(value.get("used")), "reason": value.get("reason")}
-        return {"used": False, "reason": None}
+        return _normalize_schema_fallback(usage.get("schemaFallback")) if isinstance(usage, dict) else {"used": False, "reason": None}
 
     @staticmethod
     def _provider_attempts(error: Exception) -> int:
-        value = getattr(error, "provider_attempts", 1)
-        return value if isinstance(value, int) and value > 0 else 1
+        return _normalize_attempts(getattr(error, "provider_attempts", 1))
 
     @staticmethod
     def _schema_fallback(error: Exception) -> dict[str, Any]:
-        value = getattr(error, "schema_fallback", None)
-        if isinstance(value, dict):
-            return {"used": bool(value.get("used")), "reason": value.get("reason")}
-        return {"used": False, "reason": None}
+        return _normalize_schema_fallback(getattr(error, "schema_fallback", None))
 
     @staticmethod
-    def _attach_provider_metadata(
-        error: Exception,
-        provider_attempts: int,
-        used: bool,
-        reason: str | None,
-    ) -> None:
-        # Adapter errors are internal and are converted to RuntimeExecutionError
-        # by the caller; these attributes carry only safe execution metadata.
+    def _attach_provider_metadata(error: Exception, provider_attempts: int, used: bool, reason: str | None) -> None:
         error.provider_attempts = provider_attempts  # type: ignore[attr-defined]
         error.schema_fallback = {"used": used, "reason": reason}  # type: ignore[attr-defined]
 
@@ -718,10 +522,7 @@ class ModelRuntime:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         user_message: dict[str, Any] = {"role": "user", "content": prompt}
         if image_paths:
-            user_message["images"] = [
-                base64.b64encode(path.read_bytes()).decode("ascii")
-                for path in image_paths
-            ]
+            user_message["images"] = [base64.b64encode(path.read_bytes()).decode("ascii") for path in image_paths]
         request_payload: dict[str, Any] = {
             "model": model,
             "stream": False,
@@ -729,23 +530,18 @@ class ModelRuntime:
             "messages": [
                 {
                     "role": "system",
-                    "content": (
-                        "你是严谨的中文中学辅导老师。只输出符合 JSON Schema 的 JSON；"
-                        "不输出 Markdown，不编造教材中没有的条件。"
-                    ),
+                    "content": "你是严谨的中文中学辅导老师。只输出符合 JSON Schema 的 JSON；不输出 Markdown，不编造教材中没有的条件。",
                 },
                 user_message,
             ],
-            "options": {
-                "temperature": 0.2,
-                "num_ctx": 8192,
-                "num_predict": max_tokens,
-            },
+            "options": {"temperature": 0.2, "num_ctx": 8192, "num_predict": max_tokens},
         }
-
         deadline = time.monotonic() + timeout_seconds
+        provider_attempts = 0
 
         def send() -> dict[str, Any]:
+            nonlocal provider_attempts
+            provider_attempts += 1
             request = urllib.request.Request(
                 f"{OLLAMA_BASE_URL}/api/chat",
                 data=json.dumps(request_payload, ensure_ascii=False).encode("utf-8"),
@@ -767,21 +563,11 @@ class ModelRuntime:
                 raise RuntimeError("Ollama 返回值不是 JSON 对象")
             return response_payload
 
-        provider_attempts = 0
-
-        def send_with_attempt() -> dict[str, Any]:
-            nonlocal provider_attempts
-            provider_attempts += 1
-            return send()
-
         schema_fallback = False
         fallback_reason: str | None = None
         try:
-            payload = send_with_attempt()
+            payload = send()
         except RuntimeError as error:
-            # 部分 Ollama/llama.cpp 运行时无法把复杂 JSON Schema 转成 grammar。
-            # 此时退到普通 JSON 模式，并把 Schema 写入系统提示；可用性提高，但后续
-            # 仍必须经过 Pydantic 和确定性质量门禁，不能把它当成可信结构。
             if "grammar" not in str(error).lower() and "sampler" not in str(error).lower():
                 self._attach_provider_metadata(error, provider_attempts, False, None)
                 raise
@@ -789,34 +575,22 @@ class ModelRuntime:
             fallback_reason = type(error).__name__
             request_payload["format"] = "json"
             schema_text = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
-            request_payload["messages"][0]["content"] += (
-                "\n当前运行时不支持直接加载复杂 Schema，请仍严格使用以下字段结构：\n"
-                + schema_text
-            )
+            request_payload["messages"][0]["content"] += "\n当前运行时不支持直接加载复杂 Schema，请仍严格使用以下字段结构：\n" + schema_text
             try:
-                payload = send_with_attempt()
+                payload = send()
             except RuntimeError as retry_error:
-                self._attach_provider_metadata(
-                    retry_error, provider_attempts, True, fallback_reason
-                )
+                self._attach_provider_metadata(retry_error, provider_attempts, True, fallback_reason)
                 raise
-        # Ollama 原生透出 token 计数；Codex 路径暂无对应字段，由调用方记 None。
         usage = {
             "prompt_tokens": payload.get("prompt_eval_count"),
             "output_tokens": payload.get("eval_count"),
             "providerAttempts": provider_attempts,
-            "schemaFallback": {
-                "used": schema_fallback,
-                "reason": fallback_reason,
-            },
+            "schemaFallback": {"used": schema_fallback, "reason": fallback_reason},
         }
-        content = payload.get("message", {}).get("content", "")
         try:
-            parsed = parse_json_object(content)
+            parsed = parse_json_object(payload.get("message", {}).get("content", ""))
         except RuntimeError as error:
-            self._attach_provider_metadata(
-                error, provider_attempts, schema_fallback, fallback_reason
-            )
+            self._attach_provider_metadata(error, provider_attempts, schema_fallback, fallback_reason)
             raise
         return parsed, usage
 
@@ -835,16 +609,9 @@ class ModelRuntime:
         if not api_key:
             raise RuntimeError("未配置 DEEPSEEK_API_KEY")
         return self._chat_completions_json(
-            label="DeepSeek",
-            base_url=DEEPSEEK_BASE_URL,
-            api_key=api_key,
-            model=model,
-            prompt=prompt,
-            schema=schema,
-            max_tokens=max_tokens,
-            image_paths=image_paths,
-            timeout_seconds=timeout_seconds,
-            # DeepSeek-specific: keep the fast non-reasoning path for structured output.
+            label="DeepSeek", base_url=DEEPSEEK_BASE_URL, api_key=api_key,
+            model=model, prompt=prompt, schema=schema, max_tokens=max_tokens,
+            image_paths=image_paths, timeout_seconds=timeout_seconds,
             extra_payload={"thinking": {"type": "disabled"}},
         )
 
@@ -863,15 +630,9 @@ class ModelRuntime:
         if not base_url or not api_key:
             raise RuntimeError("未配置 OPENAI_COMPATIBLE_BASE_URL 或 OPENAI_COMPATIBLE_API_KEY")
         return self._chat_completions_json(
-            label="OpenAI 兼容接口",
-            base_url=base_url,
-            api_key=api_key,
-            model=model,
-            prompt=prompt,
-            schema=schema,
-            max_tokens=max_tokens,
-            image_paths=image_paths,
-            timeout_seconds=timeout_seconds,
+            label="OpenAI 兼容接口", base_url=base_url, api_key=api_key,
+            model=model, prompt=prompt, schema=schema, max_tokens=max_tokens,
+            image_paths=image_paths, timeout_seconds=timeout_seconds,
         )
 
     def _chat_completions_json(
@@ -892,26 +653,16 @@ class ModelRuntime:
         schema_text = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
         system_text = (
             "你是严谨的中文中学辅导老师。只输出符合 JSON Schema 的 JSON；"
-            "不输出 Markdown，不编造教材中没有的条件。请严格遵守以下 JSON Schema：\n"
-            + schema_text
+            "不输出 Markdown，不编造教材中没有的条件。请严格遵守以下 JSON Schema：\n" + schema_text
         )
         user_content: str | list[dict[str, Any]] = prompt
         for image_path in image_paths or []:
-            suffix = image_path.suffix.lower()
-            mime_type = {
-                ".jpg": "image/jpeg",
-                ".jpeg": "image/jpeg",
-                ".png": "image/png",
-                ".webp": "image/webp",
-                ".gif": "image/gif",
-            }.get(suffix, "application/octet-stream")
+            mime_type = _IMAGE_MIME_TYPES.get(image_path.suffix.lower(), "application/octet-stream")
             if isinstance(user_content, str):
                 user_content = [{"type": "text", "text": user_content}]
             user_content.append({
                 "type": "image_url",
-                "image_url": {
-                    "url": f"data:{mime_type};base64,{base64.b64encode(image_path.read_bytes()).decode('ascii')}"
-                },
+                "image_url": {"url": f"data:{mime_type};base64,{base64.b64encode(image_path.read_bytes()).decode('ascii')}"},
             })
 
         payload: dict[str, Any] = {
@@ -928,10 +679,7 @@ class ModelRuntime:
         request = urllib.request.Request(
             f"{base_url.rstrip('/')}/chat/completions",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            },
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
             method="POST",
         )
         try:
@@ -983,14 +731,9 @@ class ModelRuntime:
             output_path = root / "response.json"
             schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
             command = [
-                codex_command(), "exec",
-                "--ephemeral",
-                "--ignore-user-config",
-                "--ignore-rules",
-                "--sandbox", "read-only",
-                "--skip-git-repo-check",
-                "--output-schema", str(schema_path),
-                "--output-last-message", str(output_path),
+                codex_command(), "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+                "--sandbox", "read-only", "--skip-git-repo-check",
+                "--output-schema", str(schema_path), "--output-last-message", str(output_path),
                 "--cd", str(root),
             ]
             if model != "default":
@@ -998,7 +741,6 @@ class ModelRuntime:
             for index, image_path in enumerate(image_paths or []):
                 copied_image = root / f"review-image-{index}{image_path.suffix.lower()}"
                 shutil.copy2(image_path, copied_image)
-                # --image 接受可变数量参数；使用等号形式可以防止它吞掉后面的 stdin 标记 "-"。
                 command.append(f"--image={copied_image}")
             full_prompt = (
                 "不要调用任何工具。你是严谨的中文中学辅导老师。"
@@ -1008,17 +750,12 @@ class ModelRuntime:
             try:
                 process = subprocess.Popen(
                     command,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    start_new_session=os.name == "posix",
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, start_new_session=os.name == "posix",
                 )
                 try:
                     stdout, stderr = process.communicate(full_prompt, timeout=timeout_seconds)
                 except subprocess.TimeoutExpired:
-                    # npm's Codex launcher starts a native child. Killing only the
-                    # launcher leaves that model call alive after the run timed out.
                     if os.name == "posix":
                         try:
                             os.killpg(process.pid, signal.SIGKILL)
@@ -1039,7 +776,6 @@ class ModelRuntime:
                 raise RuntimeError(f"Codex 返回错误：{detail[-800:]}")
             if not output_path.exists():
                 raise RuntimeError("Codex 没有生成结构化输出")
-            # Codex CLI 不透出 token 计数；记 None 而不是用字符数冒充。
             return parse_json_object(output_path.read_text(encoding="utf-8")), {
                 "prompt_tokens": None,
                 "output_tokens": None,
@@ -1052,8 +788,7 @@ def parse_json_object(content: str) -> dict[str, Any]:
     """解析模型输出，并拒绝数组、纯文本和不完整 JSON。"""
     cleaned = content.strip()
     if cleaned.startswith("```"):
-        cleaned = cleaned.removeprefix("```json").removeprefix("```")
-        cleaned = cleaned.removesuffix("```").strip()
+        cleaned = cleaned.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     try:
         result = json.loads(cleaned)
     except json.JSONDecodeError as error:

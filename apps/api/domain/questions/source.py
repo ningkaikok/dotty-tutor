@@ -275,32 +275,26 @@ def safe_string_list(value: Any, fallback: list[str], limit: int = 8) -> list[st
     return items[:limit] or fallback
 
 
-def _load_structured_content_list(asset_dir: Path | None) -> list[Any] | None:
-    """读取 PR A 落盘的 ``source.content_list.json``。
-
-    文件不存在、不是这次 OCR 产出（比如 pypdf 回退、手动粘贴文本）或解析失败时返回
-    ``None``；调用方据此完全回退到现有的纯正则逻辑，不当作错误处理。
-    """
+def _load_structured_json(asset_dir: Path | None, filename: str) -> Any | None:
     if asset_dir is None:
         return None
-    path = Path(asset_dir) / STRUCTURED_CONTENT_LIST_FILENAME
+    path = Path(asset_dir) / filename
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _load_structured_content_list(asset_dir: Path | None) -> list[Any] | None:
+    """读取 PR A 落盘的 ``source.content_list.json``，缺失或解析失败时返回 ``None``。"""
+    data = _load_structured_json(asset_dir, STRUCTURED_CONTENT_LIST_FILENAME)
     return data if isinstance(data, list) else None
 
 
 def _structured_caption_attributions(asset_dir: Path | None) -> dict[str, str]:
-    """从 content_list.json 的 image/chart/table 块直接读取"第N题图/第N题"归属。
-
-    这是比在扁平文本里用正则找"图片后紧跟第N题图"更可靠的信号：MinerU 已经把这类
-    标注解析进 ``image_caption``/``chart_caption``/``table_caption`` 字段，不需要
-    再从可能已经丢失换行、粘连的扁平文本里重新猜。没有对应结构化数据时返回空字典，
-    调用方会完全回退到现有的正则逻辑。
-    """
+    """从 content_list.json 的 image/chart/table 块直接读取"第N题图/第N题"归属。"""
     content_list = _load_structured_content_list(asset_dir)
     if not content_list:
         return {}
@@ -323,18 +317,8 @@ def _structured_caption_attributions(asset_dir: Path | None) -> dict[str, str]:
 
 
 def _load_structured_middle_document(asset_dir: Path | None) -> dict[str, Any] | None:
-    """读取 PR A 落盘的 ``source.middle.json``。语义和 ``_load_structured_content_list``
-    一致：文件不存在或解析失败都返回 ``None``，调用方回退到现有的扁平文本路径。
-    """
-    if asset_dir is None:
-        return None
-    path = Path(asset_dir) / STRUCTURED_MIDDLE_FILENAME
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    """读取 PR A 落盘的 ``source.middle.json``，缺失或解析失败时返回 ``None``。"""
+    data = _load_structured_json(asset_dir, STRUCTURED_MIDDLE_FILENAME)
     return data if isinstance(data, dict) else None
 
 
@@ -589,178 +573,6 @@ def _overlap_ratio(first: tuple[float, float, float, float], second: tuple[float
     overlap = max(0.0, right - left) * max(0.0, bottom - top)
     area = max(1.0, min((first[2] - first[0]) * (first[3] - first[1]), (second[2] - second[0]) * (second[3] - second[1])))
     return overlap / area
-
-
-def _legacy_apply_bbox_image_attribution(
-    blocks: list[tuple[str, str, list[str]]],
-    asset_dir: Path | None,
-    audit: list[dict[str, Any]] | None,
-) -> list[tuple[str, str, list[str]]]:
-    """Assign uncaptioned images from page layout evidence, or explicitly abstain.
-
-    The content-list text blocks provide question-start coordinates and the image
-    blocks provide page/bbox coordinates.  A candidate must be on the same page,
-    inside the vertical interval before the next question, and overlap the question
-    column.  Low scores or near ties are left unassigned and recorded for review.
-    """
-    content_list = _load_structured_content_list(asset_dir)
-    if not content_list:
-        return blocks
-    text_items = [item for item in content_list if isinstance(item, dict) and item.get("type") == "text"]
-    image_items = [item for item in content_list if isinstance(item, dict) and item.get("type") in {"image", "chart"}]
-    starts: list[dict[str, Any]] = []
-    used_start_indexes: set[int] = set()
-    for number, _block, _images in blocks:
-        pattern = re.compile(rf"^\s*(?:第\s*)?{re.escape(number)}\s*[.．、，,)]")
-        match_index = next((index for index, item in enumerate(text_items) if index not in used_start_indexes and pattern.search(str(item.get("text", "")))), None)
-        if match_index is None:
-            continue
-        item = text_items[match_index]
-        item_bbox = _bbox(item.get("bbox"))
-        if item_bbox is None or not isinstance(item.get("page_idx"), int):
-            continue
-        used_start_indexes.add(match_index)
-        starts.append({"number": number, "page": item["page_idx"], "bbox": item_bbox})
-    if not starts:
-        return blocks
-
-    mutable = [list(images) for _number, _block, images in blocks]
-    index_by_number = {number: index for index, (number, _block, _images) in enumerate(blocks)}
-    ordered_starts = sorted(starts, key=lambda item: (item["page"], item["bbox"][1], item["bbox"][0]))
-    assigned_basenames = {Path(path).name for _number, _block, images in blocks for path in images}
-    seen_paths: set[str] = set()
-    for image in image_items:
-        path = image.get("img_path")
-        image_bbox = _bbox(image.get("bbox"))
-        page = image.get("page_idx")
-        if not isinstance(path, str) or not path:
-            continue
-        if Path(path).name in assigned_basenames:
-            continue
-        if path in seen_paths:
-            if audit is not None:
-                audit.append({"image": path, "status": "needs_review", "reason": "duplicate image record"})
-            continue
-        seen_paths.add(path)
-        if image_bbox is None or not isinstance(page, int):
-            if audit is not None:
-                audit.append({"image": path, "status": "needs_review", "reason": "invalid bbox or page"})
-            continue
-        image_center = ((image_bbox[0] + image_bbox[2]) / 2, (image_bbox[1] + image_bbox[3]) / 2)
-        candidates: list[dict[str, Any]] = []
-        page_starts = [item for item in ordered_starts if item["page"] == page]
-        for start in page_starts:
-            start_bbox = start["bbox"]
-            start_center_x = (start_bbox[0] + start_bbox[2]) / 2
-            start_width = start_bbox[2] - start_bbox[0]
-            same_column = [
-                other for other in page_starts
-                if other["bbox"][1] > start_bbox[1]
-                and abs((other["bbox"][0] + other["bbox"][2]) / 2 - start_center_x)
-                <= max(start_width, other["bbox"][2] - other["bbox"][0]) * 1.5
-            ]
-            next_start = min(same_column, key=lambda item: item["bbox"][1], default=None)
-            if image_center[1] < start["bbox"][1] or (next_start and image_center[1] >= next_start["bbox"][1]):
-                continue
-            column_overlap = _overlap_ratio(image_bbox, start["bbox"])
-            # A start line can be short; use its horizontal center as a column hint
-            # when the image does not literally overlap the line's bbox.
-            in_column = start["bbox"][0] - 40 <= image_center[0] <= start["bbox"][2] + 40
-            if not in_column and column_overlap == 0:
-                continue
-            vertical_span = (next_start["bbox"][1] - start["bbox"][1]) if next_start else 1000.0
-            if next_start:
-                position = (image_center[1] - start["bbox"][1]) / max(vertical_span, 1.0)
-                # Being inside the interval is strong evidence; proximity to a
-                # boundary lowers confidence but does not make the first candidate
-                # win merely because it starts earlier on the page.
-                vertical_score = 0.75 + 0.25 * max(0.0, 1.0 - abs(position - 0.5) * 2)
-            else:
-                vertical_score = 1.0
-            score = 0.65 * vertical_score + 0.35 * max(column_overlap, 0.5 if in_column else 0.0)
-            candidates.append({"number": start["number"], "score": round(score, 3), "page": page, "imageBbox": list(image_bbox), "questionBbox": list(start["bbox"])})
-        candidates.sort(key=lambda item: item["score"], reverse=True)
-        best = candidates[0] if candidates else None
-        second_score = candidates[1]["score"] if len(candidates) > 1 else 0.0
-        confident = bool(best and best["score"] >= 0.72 and best["score"] - second_score >= 0.12)
-        entry = {
-            "image": path,
-            "status": "assigned" if confident else "needs_review",
-            "candidates": candidates,
-            "selectedQuestionNumber": best["number"] if best is not None and confident else None,
-        }
-        if audit is not None:
-            audit.append(entry)
-        if not confident or best is None:
-            continue
-        target = index_by_number.get(best["number"])
-        if target is not None and path not in mutable[target]:
-            mutable[target].append(path)
-    return [(number, block, mutable[index]) for index, (number, block, _images) in enumerate(blocks)]
-
-
-def _legacy_apply_caption_image_attribution(
-    blocks: list[tuple[str, str, list[str]]],
-    question_area: str,
-    *,
-    structured_captions: dict[str, str] | None = None,
-) -> list[tuple[str, str, list[str]]]:
-    """让图片后紧跟的"第N题图/第N题"标注优先于纯文本位置归属。
-
-    普通归属逻辑按图片在 OCR 文本里的位置分配给"当前正在切分的题块"，题号识别失败
-    （题号粘连在上一题末尾、没有换行）时会把明显不相关的图片一起分给错误的题目——
-    例如一道题顶着四张分别标注"第5题图""第6题图""第9题图""第10题图"的图片。
-    显式图注是比文本位置更可靠的信号，这里只处理"图片引用后紧跟第N题图/第N题"这种
-    高置信度、格式收紧的命中；没有命中这个格式的图片，行为完全不变。
-
-    ``structured_captions`` 来自 content_list.json 的 image/chart/table 块（见
-    ``_structured_caption_attributions``），键是 MinerU 记录的 ``img_path``。这份数据
-    不依赖扁平文本里题号是否粘连，比正则更可靠，命中时优先生效；和正则命中冲突时以
-    结构化数据为准，互不冲突时结果不变。两者的路径字符串格式可能不完全一致（比如
-    页面路由把图片重新拼接过），按文件名（``Path(...).name``）对齐，不假设完全相同。
-
-    目标题号在 blocks 里不存在时（比如本身因为同样的题号识别失败而完全没被识别成
-    独立块），不尝试推断它到底该属于哪个现有题——那是题号识别失败的根因，本函数
-    不修；这里只做"移除"，让错误的题目不再顶着一张明确写着不属于自己的图，即使
-    暂时没有更好的归位方案。
-    """
-    captions_by_basename: dict[str, str] = {}
-    for path, number in _iter_markdown_image_captions(question_area):
-        captions_by_basename[Path(path).name] = number
-    if structured_captions:
-        for img_path, number in structured_captions.items():
-            # 结构化命中优先生效，可能覆盖同一图片的正则判断；两者不冲突时结果不变。
-            captions_by_basename[Path(img_path).name] = number
-    if not captions_by_basename:
-        return blocks
-    block_index_by_number: dict[str, int] = {}
-    for index, (number, _block, _images) in enumerate(blocks):
-        block_index_by_number.setdefault(number, index)
-    mutable_images = [list(images) for _number, _block, images in blocks]
-    # 按文件名索引题块里实际出现过的图片路径，用来把 content_list.json 的 img_path
-    # 对齐到当前文本里真正使用的那个路径字符串；找不到对应文件名时说明这张图从未
-    # 出现在任何题块里（比如表格快照从未被内嵌成 Markdown 图片引用），没有安全的
-    # 落点，直接跳过，不凭空塞进一个题块从未引用过的图片。
-    basename_to_path: dict[str, str] = {}
-    for images in mutable_images:
-        for path in images:
-            basename_to_path.setdefault(Path(path).name, path)
-    for basename, declared_number in captions_by_basename.items():
-        path = basename_to_path.get(basename)
-        if path is None:
-            continue
-        for images in mutable_images:
-            if path in images:
-                images.remove(path)
-        target_index = block_index_by_number.get(declared_number)
-        if target_index is None:
-            continue
-        if path not in mutable_images[target_index]:
-            mutable_images[target_index].append(path)
-    return [
-        (number, block, mutable_images[index])
-        for index, (number, block, _images) in enumerate(blocks)
-    ]
 
 
 def _normalise_attribution_path(value: Any) -> str:

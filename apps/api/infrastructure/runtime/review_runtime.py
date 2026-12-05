@@ -120,6 +120,20 @@ FORMULA_ANOMALIES = (
     re.compile(r"\\(?:mathsf|textsf|mathtt|tt)\b"),
     re.compile(r"(?<![A-Za-z])R(?![A-Za-z])"),
 )
+_MATH_CLEAN_RULES = (
+    (re.compile(r"\\begin\s*\{?\s*array\s*\}?\s*\{?\s*([clr])\s*\}?"), r"\\begin{array}{\1}"),
+    (re.compile(r"\\end\s*\{?\s*array\s*\}?"), r"\\end{array}"),
+    (re.compile(r"(?<=\d)\s+(?=\d)"), ""),
+    (re.compile(r"(?<=[A-Za-z])\s+(?=[A-Za-z])"), ""),
+    (re.compile(r"/\s*/"), r"\\parallel "),
+    (re.compile(r"\\sqrt\s*\{\s*([^{}]+?)\s*\}"), r"\\sqrt{\1}"),
+    (re.compile(r"\\(?:mathrm|textrm|mathfrak)\s*\{?\s*([A-Za-z]+)\s*\}?"), r"\1"),
+    (re.compile(r"(?<![A-Za-z\\])\{\s*([A-Za-z]{1,5})\s*\}"), r"\1"),
+    (re.compile(r"\{\s*(=|\\bot|\\perp|\\parallel)\s*\}"), r"\1"),
+    (re.compile(r"\s*~\s*"), " "),
+    (re.compile(r"\s+,"), ","),
+    (re.compile(r"[ \t]{2,}"), " "),
+)
 
 
 def normalize_ocr_question(text: str) -> str:
@@ -133,31 +147,12 @@ def normalize_ocr_question(text: str) -> str:
 
     def clean_math(match: re.Match[str]) -> str:
         value = match.group(1)
-        value = re.sub(
-            r"\\begin\s*\{?\s*array\s*\}?\s*\{?\s*([clr])\s*\}?",
-            r"\\begin{array}{\1}",
-            value,
-        )
-        value = re.sub(r"\\end\s*\{?\s*array\s*\}?", r"\\end{array}", value)
-        value = re.sub(r"(?<=\d)\s+(?=\d)", "", value)
-        value = re.sub(r"(?<=[A-Za-z])\s+(?=[A-Za-z])", "", value)
-        value = re.sub(r"/\s*/", r"\\parallel ", value)
-        value = re.sub(r"\\sqrt\s*\{\s*([^{}]+?)\s*\}", r"\\sqrt{\1}", value)
-        value = re.sub(
-            r"\\(?:mathrm|textrm|mathfrak)\s*\{?\s*([A-Za-z]+)\s*\}?",
-            r"\1",
-            value,
-        )
-        value = re.sub(r"(?<![A-Za-z\\])\{\s*([A-Za-z]{1,5})\s*\}", r"\1", value)
-        value = re.sub(r"\{\s*(=|\\bot|\\perp|\\parallel)\s*\}", r"\1", value)
-        value = re.sub(r"\s*~\s*", " ", value)
-        value = re.sub(r"\s+,", ",", value)
-        value = re.sub(r"[ \t]{2,}", " ", value).strip()
-        return f"${value}$"
+        for pattern, repl in _MATH_CLEAN_RULES:
+            value = pattern.sub(repl, value)
+        return f"${value.strip()}$"
 
     normalized = re.sub(r"\$([^$]+)\$", clean_math, normalized)
-    # MinerU 偶尔在两个公式之间产生孤立字母，例如 "$AB\\parallel DC$ R $AB=AD$"；
-    # 仅修复这一种有明确上下文的噪声，避免对普通英文题干做激进替换。
+    # 仅修复两公式间的孤立 "R" 噪声（如 "$AB\\parallel DC$ R $AB=AD$"），避免误伤英文题干。
     normalized = re.sub(r"(\$[^$]+\$)\s+R\s+(?=\$)", r"\1，", normalized)
     normalized = re.sub(r"[ \t]+([，。；：！？])", r"\1", normalized)
     normalized = re.sub(r"\n{3,}", "\n\n", normalized)
@@ -178,11 +173,27 @@ def formula_anomaly_score(text: str) -> int:
     return sum(len(pattern.findall(text)) for pattern in FORMULA_ANOMALIES)
 
 
+def _apply_text_review(corrected: dict[str, Any], review_data: dict[str, Any]) -> None:
+    question = corrected["question"]
+    if review_data.get("correctedPrompt"):
+        question["prompt"] = str(review_data["correctedPrompt"])[:4000]
+    question["givens"] = [str(item)[:200] for item in review_data.get("correctedGivens", [])[:8]]
+    question["options"] = [str(item)[:200] for item in review_data.get("correctedOptions", [])[:8]]
+    reviewed_steps = review_data.get("correctedLessonSteps", [])
+    if len(reviewed_steps) == 4:
+        for index, step in enumerate(reviewed_steps):
+            existing = corrected["lessonSteps"][index]
+            existing.update({
+                "title": str(step.get("title", existing["title"]))[:80],
+                "text": _normalize_review_math(str(step.get("text", existing["text"]))[:700]),
+                "speechText": _normalize_review_math(str(step.get("speechText", existing["speechText"]))[:700]),
+            })
+
+
 class ReviewRuntime:
     """协调文本审核、图片审核及视觉冲突后的二次修复。"""
 
     def __init__(self) -> None:
-        # 文字和题图审核使用同一个裁判模型，避免一题得到两套相互矛盾的审核结论。
         stored = selection_store.load("review")
         self._text_provider: Provider = (stored or {}).get("provider") or os.getenv("REVIEW_PROVIDER", "codex")  # type: ignore[assignment]
         self._text_model = (stored or {}).get("model") or os.getenv("REVIEW_MODEL", "gpt-5.6-sol")
@@ -229,10 +240,10 @@ class ReviewRuntime:
     ) -> dict[str, Any]:
         """Normalize successful and fallback model runs to the review runtime."""
         existing = run.get("config") if isinstance(run, dict) else None
-        if isinstance(existing, dict):
-            snapshot = RuntimeConfigSnapshot.from_mapping({**existing, "runtime": "review"})
-        else:
-            snapshot = RuntimeConfigSnapshot.for_model(
+        snapshot = (
+            RuntimeConfigSnapshot.from_mapping({**existing, "runtime": "review"})
+            if isinstance(existing, dict)
+            else RuntimeConfigSnapshot.for_model(
                 provider or self.text_provider,
                 model or self.text_model,
                 schema=schema,
@@ -240,24 +251,32 @@ class ReviewRuntime:
                 runtime="review",
                 timeout=240.0,
             )
+        )
         return attach_runtime_config(run, snapshot)
+
+    def _fallback_run(self, *, schema: dict[str, Any], prompt: str, error: str | None = None, skipped: str | None = None) -> dict[str, Any]:
+        run: dict[str, Any] = {
+            "requestedProvider": self.text_provider,
+            "provider": "none",
+            "model": self.text_model,
+            "fallback": skipped is None,
+        }
+        if error is not None:
+            run["error"] = error
+        if skipped is not None:
+            run["skipped"] = skipped
+        return self._audit_run(run, schema=schema, prompt=prompt)
 
     def catalog(self) -> dict[str, Any]:
         """返回统一审核模型目录，不改变题目生成模型。"""
         return {
-            "selected": {
-                "provider": self.text_provider,
-                "model": self.text_model,
-            },
+            "selected": {"provider": self.text_provider, "model": self.text_model},
             "providers": runtime.providers(),
         }
 
     def select_text(self, provider: Provider, model: str) -> dict[str, Any]:
         """切换统一审核模型，并拒绝当前环境中不可用的选项。"""
-        provider_info = next(
-            (item for item in runtime.providers() if item["id"] == provider),
-            None,
-        )
+        provider_info = next((item for item in runtime.providers() if item["id"] == provider), None)
         if not provider_info or not provider_info["available"]:
             raise ValueError(f"{provider} 当前不可用于审核")
         if model not in provider_info["models"]:
@@ -275,8 +294,6 @@ class ReviewRuntime:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         corrected = copy.deepcopy(payload)
         draft = json.dumps(payload, ensure_ascii=False)
-        # 审校模型也必须看到不可改写的记号；否则第一模型即使保留了版面，审校模型仍可能
-        # 把图片引用改写成自然语言。恢复只发生在模型返回后，供后续确定性内容块构建使用。
         from domain.questions.pipeline import (
             audit_image_placeholders,
             protect_image_references,
@@ -308,51 +325,27 @@ OCR 原题：
 第一模型结果：
 {_compact_prompt_text(draft)}
 """.strip()
-        text_error = None
         try:
             text_review, text_run = runtime.generate_json_as(
-                self.text_provider,
-                self.text_model,
-                text_prompt,
-                TEXT_REVIEW_SCHEMA,
-                max_tokens=2200,
+                self.text_provider, self.text_model, text_prompt, TEXT_REVIEW_SCHEMA, max_tokens=2200,
             )
             placeholder_audits.append(
-                audit_image_placeholders(
-                    str(text_review.get("correctedPrompt", "")), image_placeholder_context
-                )
+                audit_image_placeholders(str(text_review.get("correctedPrompt", "")), image_placeholder_context)
             )
             text_review = restore_image_placeholders(text_review, image_placeholder_context)
             self._audit_run(text_run, schema=TEXT_REVIEW_SCHEMA, prompt=text_prompt)
-            question = corrected["question"]
-            if text_review.get("correctedPrompt"):
-                question["prompt"] = str(text_review["correctedPrompt"])[:4000]
-            reviewed_prompt = str(question.get("prompt", ""))
-            if (
-                normalized_source
-                and formula_anomaly_score(reviewed_prompt) > formula_anomaly_score(normalized_source)
-            ):
-                question["prompt"] = normalized_source[:4000]
-                corrections = text_review.setdefault("corrections", [])
-                corrections.append({
+            _apply_text_review(corrected, text_review)
+            reviewed_prompt = str(corrected["question"].get("prompt", ""))
+            if normalized_source and formula_anomaly_score(reviewed_prompt) > formula_anomaly_score(normalized_source):
+                corrected["question"]["prompt"] = normalized_source[:4000]
+                text_review.setdefault("corrections", []).append({
                     "field": "题干公式规范化",
                     "original": reviewed_prompt[:300],
                     "corrected": normalized_source[:300],
                     "reason": "第二模型输出仍含 OCR/LaTeX 异常，改用同一原题块的确定性规范化结果。",
                 })
                 text_review["verdict"] = "corrected"
-            question["givens"] = [str(item)[:200] for item in text_review.get("correctedGivens", [])[:8]]
-            question["options"] = [str(item)[:200] for item in text_review.get("correctedOptions", [])[:8]]
-            reviewed_steps = text_review.get("correctedLessonSteps", [])
-            if len(reviewed_steps) == 4:
-                for index, step in enumerate(reviewed_steps):
-                    corrected["lessonSteps"][index].update({
-                        "title": str(step.get("title", corrected["lessonSteps"][index]["title"]))[:80],
-                        "text": _normalize_review_math(str(step.get("text", corrected["lessonSteps"][index]["text"]))[:700]),
-                        "speechText": _normalize_review_math(str(step.get("speechText", corrected["lessonSteps"][index]["speechText"]))[:700]),
-                    })
         except Exception as error:
-            text_error = str(error)
             text_review = {
                 "verdict": "needs_review",
                 "corrections": [],
@@ -360,24 +353,13 @@ OCR 原题：
                 "confidence": 0,
                 "needsHumanReview": True,
             }
-            text_run = {
-                "requestedProvider": self.text_provider,
-                "provider": "none",
-                "model": self.text_model,
-                "fallback": True,
-                "error": text_error,
-            }
-            placeholder_audits.append(
-                audit_image_placeholders("", image_placeholder_context)
-            )
-            self._audit_run(text_run, schema=TEXT_REVIEW_SCHEMA, prompt=text_prompt)
+            text_run = self._fallback_run(schema=TEXT_REVIEW_SCHEMA, prompt=text_prompt, error=str(error))
+            placeholder_audits.append(audit_image_placeholders("", image_placeholder_context))
 
-        vision_error = None
         vision_review: dict[str, Any]
         if image_paths:
-            image_names = [path.name for path in image_paths]
             vision_prompt = f"""
-你是多模态数学题图审校模型。图片按顺序编号 0..{len(image_paths) - 1}，文件名依次为：{image_names}。
+你是多模态数学题图审校模型。图片按顺序编号 0..{len(image_paths) - 1}，文件名依次为：{[path.name for path in image_paths]}。
 请真正观察每张图片，判断它是否属于下面这道题；描述图中的点、线、坐标、表格或数值，并指出与题干/讲解的冲突。
 如果题干是选择题且图片按 A、B、C、D 顺序出现，请根据图片内容填写 correctAnswer（例如“(A)”）；不是选择题则填写空字符串。不要猜测图片外的信息。
 
@@ -386,16 +368,11 @@ OCR 原题：
 """.strip()
             try:
                 vision_review, vision_run = runtime.generate_json_as(
-                    self.text_provider,
-                    self.text_model,
-                    vision_prompt,
-                    VISION_REVIEW_SCHEMA,
-                    max_tokens=1400,
-                    image_paths=image_paths,
+                    self.text_provider, self.text_model, vision_prompt, VISION_REVIEW_SCHEMA,
+                    max_tokens=1400, image_paths=image_paths,
                 )
                 self._audit_run(vision_run, schema=VISION_REVIEW_SCHEMA, prompt=vision_prompt)
             except Exception as error:
-                vision_error = str(error)
                 vision_review = {
                     "correctAnswer": "",
                     "imageAssessments": [],
@@ -403,14 +380,7 @@ OCR 原题：
                     "confidence": 0,
                     "needsHumanReview": True,
                 }
-                vision_run = {
-                    "requestedProvider": self.text_provider,
-                    "provider": "none",
-                    "model": self.text_model,
-                    "fallback": True,
-                    "error": vision_error,
-                }
-                self._audit_run(vision_run, schema=VISION_REVIEW_SCHEMA, prompt=vision_prompt)
+                vision_run = self._fallback_run(schema=VISION_REVIEW_SCHEMA, prompt=vision_prompt, error=str(error))
         else:
             vision_review = {
                 "correctAnswer": "",
@@ -419,14 +389,7 @@ OCR 原题：
                 "confidence": 100,
                 "needsHumanReview": False,
             }
-            vision_run = {
-                "requestedProvider": self.text_provider,
-                "provider": "none",
-                "model": self.text_model,
-                "fallback": False,
-                "skipped": "题目没有图片",
-            }
-            self._audit_run(vision_run, schema=VISION_REVIEW_SCHEMA, prompt="no-image-review")
+            vision_run = self._fallback_run(schema=VISION_REVIEW_SCHEMA, prompt="no-image-review", skipped="题目没有图片")
 
         assessments = vision_review.get("imageAssessments", [])
         if assessments:
@@ -448,14 +411,7 @@ OCR 原题：
                 for item in assessments if item.get("belongsToQuestion")
             ]
 
-        # 纯文字模型无法可靠判断讲解是否与题图一致。视觉审核完成后，把提取出的事实与冲突
-        # 再交给文字模型修复讲解；这样持久化的是修正结果，而不是只有一个“疑似错误”标签。
-        visual_conflicts = [
-            str(conflict)
-            for item in assessments
-            for conflict in item.get("conflicts", [])
-            if conflict
-        ]
+        visual_conflicts = [str(c) for item in assessments for c in item.get("conflicts", []) if c]
         visual_issues = [str(issue) for issue in vision_review.get("issues", []) if issue]
         if image_paths and (visual_conflicts or visual_issues):
             repair_prompt = f"""
@@ -478,76 +434,39 @@ OCR 原题：
 """.strip()
             try:
                 repaired_review, repair_run = runtime.generate_json_as(
-                    self.text_provider,
-                    self.text_model,
-                    repair_prompt,
-                    TEXT_REVIEW_SCHEMA,
-                    max_tokens=2200,
+                    self.text_provider, self.text_model, repair_prompt, TEXT_REVIEW_SCHEMA, max_tokens=2200,
                 )
                 placeholder_audits.append(
-                    audit_image_placeholders(
-                        str(repaired_review.get("correctedPrompt", "")), image_placeholder_context
-                    )
+                    audit_image_placeholders(str(repaired_review.get("correctedPrompt", "")), image_placeholder_context)
                 )
-                repaired_review = restore_image_placeholders(
-                    repaired_review, image_placeholder_context
-                )
+                repaired_review = restore_image_placeholders(repaired_review, image_placeholder_context)
                 self._audit_run(repair_run, schema=TEXT_REVIEW_SCHEMA, prompt=repair_prompt)
-                repaired_prompt = str(repaired_review.get("correctedPrompt", ""))
-                if repaired_prompt:
-                    corrected["question"]["prompt"] = repaired_prompt[:4000]
-                corrected["question"]["givens"] = [
-                    str(item)[:200] for item in repaired_review.get("correctedGivens", [])[:8]
-                ]
-                corrected["question"]["options"] = [
-                    str(item)[:200] for item in repaired_review.get("correctedOptions", [])[:8]
-                ]
-                repaired_steps = repaired_review.get("correctedLessonSteps", [])
-                if len(repaired_steps) == 4:
-                    for index, step in enumerate(repaired_steps):
-                        corrected["lessonSteps"][index].update({
-                            "title": str(step.get("title", corrected["lessonSteps"][index]["title"]))[:80],
-                        "text": _normalize_review_math(str(step.get("text", corrected["lessonSteps"][index]["text"]))[:700]),
-                        "speechText": _normalize_review_math(str(step.get("speechText", corrected["lessonSteps"][index]["speechText"]))[:700]),
-                        })
-                repaired_review.setdefault("issues", [])
-                repaired_review["issues"] = list(repaired_review["issues"])[:12]
+                _apply_text_review(corrected, repaired_review)
+                repaired_review["issues"] = list(repaired_review.get("issues", []))[:12]
                 repaired_review["corrections"] = list(repaired_review.get("corrections", []))[:20]
                 text_review = repaired_review
-                text_run = {
-                    **text_run,
-                    "repairPass": True,
-                    "repairModel": repair_run,
-                }
+                text_run = {**text_run, "repairPass": True, "repairModel": repair_run}
             except Exception as error:
                 text_review.setdefault("issues", []).append(f"视觉冲突后的讲解复修失败：{error}")
                 text_review["needsHumanReview"] = True
 
+        needs_human = bool(text_review.get("needsHumanReview") or vision_review.get("needsHumanReview"))
         review_run = {
-            "status": "needs_review" if text_review.get("needsHumanReview") or vision_review.get("needsHumanReview") else "reviewed",
+            "status": "needs_review" if needs_human else "reviewed",
             "text": text_review,
             "vision": vision_review,
             "textModelRun": text_run,
             "visionModelRun": vision_run,
-            "needsHumanReview": bool(text_review.get("needsHumanReview") or vision_review.get("needsHumanReview")),
+            "needsHumanReview": needs_human,
             "imagePlaceholderAudit": {
-                "status": "ready" if all(
-                    audit["status"] == "ready" for audit in placeholder_audits
-                ) else "needs_review",
+                "status": "ready" if all(a["status"] == "ready" for a in placeholder_audits) else "needs_review",
                 "attempts": placeholder_audits,
-                "errors": [
-                    error
-                    for audit in placeholder_audits
-                    for error in audit.get("errors", [])
-                ],
+                "errors": [err for a in placeholder_audits for err in a.get("errors", [])],
             },
         }
         self._audit_run(
-            review_run,
-            schema=TEXT_REVIEW_SCHEMA,
-            prompt="review-orchestration",
-            provider=self.text_provider,
-            model=self.text_model,
+            review_run, schema=TEXT_REVIEW_SCHEMA, prompt="review-orchestration",
+            provider=self.text_provider, model=self.text_model,
         )
         corrected["review"] = review_run
         return corrected, review_run
