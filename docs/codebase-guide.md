@@ -73,7 +73,12 @@ dotty-tutor/
 │   │   │   ├── continuous_learning.py # 按服务端进度选择下一项；GET 不创建学习任务
 │   │   │   ├── review_task_start.py # 显式开始后准备或恢复一项复习题
 │   │   │   ├── whole_book.py # 整本教材有界批次、进度、暂停和恢复编排
-│   │   │   ├── courseware.py # 来源规划、逐页生成、编辑、审核与不可变课件发布
+│   │   │   ├── courseware.py # 课件服务组合入口（委托 base/plan_validation/planning/generation/publishing 子模块）
+│   │   │   ├── courseware_base.py # 课件共享来源校验、引用检查、事务锁与审计原语
+│   │   │   ├── courseware_plan_validation.py # 整本规划空白页与非教学页跳过校验
+│   │   │   ├── courseware_planning.py # 课件覆盖、规划创建、生成、编辑与批准
+│   │   │   ├── courseware_generation.py # 受控来源素材解析与逐页生成任务
+│   │   │   ├── courseware_publishing.py # 逐页编辑、审核、不可变发布、播放投影与作答
 │   │   │   ├── courseware_assets.py # 可信区域裁图、原页回退与哈希缓存
 │   │   │   ├── courseware_coverage.py # 完整来源页段的规划/生成/审核/发布缺口
 │   │   │   ├── courseware_completion.py # 当前来源连续缺口分批建议，不创建任务或覆盖已有规划
@@ -86,10 +91,19 @@ dotty-tutor/
 │   │   │   ├── review_restore.py # 待审案例包恢复指纹与事务锁
 │   │   │   ├── quality_review_courseware.py # 当前课件版本的逐页复核收件箱
 │   │   │   ├── legacy_textbook_cleanup.py # 精确 manifest、环境指纹、安全撤回与恢复
-│   │   │   ├── textbook_processing.py # PDF 合并、OCR、生成和批次编排；含人工字段级编辑（质量门禁复核）与历史版本回滚
+│   │   │   ├── textbook_processing.py # 教材上传合并与服务组合入口（委托 textbook_base/batch_pipeline/question_review）
+│   │   │   ├── textbook_base.py # 系统性故障识别、锁、快照同步与题目持久化原语
+│   │   │   ├── textbook_batch_pipeline.py # 批次 OCR、整卷熔断循环与批次处理
+│   │   │   ├── textbook_question_review.py # 单题重生成、审核队列、阶段重跑、人工编辑与回滚
+│   │   │   ├── lesson_generation.py # 单次多模态合并出题、公开生成入口与个性化出题（委托 lesson_normalization/staged_pipeline）
+│   │   │   ├── lesson_normalization.py # 载荷归一化、兜底构造、SymPy 核验合并与缓存
+│   │   │   ├── lesson_staged_pipeline.py # 四阶段串行出题流水线与阶段缓存
 │   │   │   ├── question_processing.py # 批次生成、审校和质量门禁
 │   │   │   ├── personalized_assignment.py # 全班共享个性化作业生成与幂等 publication
-│   │   │   ├── chapter_courses.py # 来源版本、人工复核、发布及学科作答编排
+│   │   │   ├── chapter_courses.py # 来源修订底座（供 courseware 复用）与章节审核/编辑/发布（委托 chapter_base/ai_generation/learning）
+│   │   │   ├── chapter_base.py # 章节共享查询、锁装饰器与引用校验原语
+│   │   │   ├── chapter_ai_generation.py # 第一代章节 AI 草稿异步生成与取消回滚
+│   │   │   ├── chapter_learning.py # 已发布章节学生投影、学科作答与英语人工复核
 │   │   │   ├── chapter_source_preview.py # 固定修订的原 PDF 页渲染与文件边界
 │   │   │   ├── quality_review_runs.py # 固定快照、共享任务入队、真实模型超时与匿名评分
 │   │   │   ├── quality_review.py # 来源包校验、稳定审核者身份与人工决定
@@ -233,8 +247,8 @@ dotty-tutor/
 ├── scripts/upgrade-local.ps1 # Windows 本机一键升级：已最新则跳过，否则备份→预检→升级→校验，可选重启 8010 API
 ├── scripts/test-changed.py # 本地按导入关系只跑受影响的后端测试与 vitest related；不确定时退回全量
 ├── scripts/ci-changed-areas.sh # CI 按改动路径决定 backend/frontend/e2e/docker；后端固定 Python 3.12
-├── docs/                       # 面向维护者和使用者的文档
-└── compose.yaml                # PostgreSQL、一次性迁移/卷初始化与应用服务编排
+├── docs/                       # 常青文档与架构决策记录（docs/adr/）
+└── compose.yaml                # PostgreSQL、一次性迁移/卷初始化、可选 demo-seed 与应用服务编排
 ```
 
 前端 API 和类型按领域分别位于 `apps/web/src/api/` 与 `apps/web/src/types/` 目录。后端规范代码必须进入
@@ -453,7 +467,6 @@ provider、model 和回退状态；前端继续消费原有的 `questionPayload`
 
 `evaluation/chapter/baseline.py` 使用合成产物；`real_sources.py` 使用仓库外的真实开放 PDF、文本层与生产英语判定器，
 提供待复核案例和校验过的人工决策导入。两者均不证明真实 OCR/模型质量或学习效果；单审不计双审金标准。
-批次安排见 [实施计划](chapter-ab-implementation-plan.md)，本轮结果见 [增强验收记录](chapter-source-quality-acceptance.md)。
 
 ### 系统内质量复核、媒体与语音链路
 
@@ -487,8 +500,6 @@ provider、model 和回退状态；前端继续消费原有的 `questionPayload`
 
 来源核验和人的意见分层保存；共享教师凭据及 demo 身份不证明独立双审，开放教材和合成样本不计人工金标准。
 视频观看、语音转写和追问均不写作答或掌握度。未确认转写不能发起导师回复，打断后迟到结果不能追加到会话。
-中英文媒体技术预览及模型/OCR 实际探针的证据边界见 [本轮验收记录](quality-media-voice-acceptance.md)，
-实现说明见 [复核](quality-review-implementation.md)、[视频](lesson-media-implementation.md)、[语音](voice-tutor-implementation.md)。
 
 ### 错题链路
 
@@ -721,8 +732,7 @@ Python 公共模块和复杂函数使用 docstring；TypeScript 状态机 Hook�
 - 模型/OCR 的运行时选择是进程级全局状态，不适合多用户公网服务。
 - 文件资源仍保存在本地目录，横向扩容前需要对象存储。
 
-这些项目属于生产化边界，不阻塞个人 Demo。产品优先级见[路线图](roadmap.md)，运行快照、事件、后台任务
-和离线评测的学习顺序见[AI 运行治理与后台任务演进计划](runtime-governance-plan.md)。
+这些项目属于生产化边界，不阻塞个人 Demo。异步队列、运行快照与熔断设计详见 [ADR-004](adr/004-postgres-job-store-and-circuit-breaker.md)。
 
 ### 提示词维护链路
 
@@ -760,6 +770,6 @@ AI 初审：`persistence/ai_review_store.py` 只追加保存结论（迁移 0026
 `courseware_publication` 读取不可变发布 → 白名单讲解 → 既有 LessonMediaService/VoiceTutorService；不复制渲染、语音轮次或答案规则。
 `courseware_assets` 从保存的 ChapterRegion 推导裁图；缺坐标明确回退原页。恢复命令为 `scripts/restore-quality-review.py` 和 `scripts/restore-courseware-drafts.py`，只恢复待审，不复建批准。
 
-人工评测位于 `evaluation/benchmark/admission.py`（快照双审与独立身份登记）和 `formal.py`（50 案覆盖、完整两臂、离线盲审与分歧阻断），继续复用 `blind_review.py` 和 `statistics.py`。流程见 [执行与验收](frontend-quality-expansion-acceptance.md)。
-`evaluation/benchmark/readiness.py` 只读检查候选、身份与已有审批，复用入集和覆盖校验，输出安全原因码与缺口；不会创建人工批准或排名。命令见[评测准备诊断](benchmark-readiness.md)。
-`evaluation/chapter/material_candidates.py` 用既有 pypdf、来源句子和 ChapterCreate 协议准备受限页段，固定 PDF/来源哈希并保留原始文字层；粘连、空文本与公式风险仅标待核对，不自动修正。候选保持 private/pending/count=false，原 PDF 和产物只放忽略目录。来源准备命令见[候选教材说明](material-candidate-preparation.md)。
+人工评测位于 `evaluation/benchmark/admission.py`（快照双审与独立身份登记）和 `formal.py`（50 案覆盖、完整两臂、离线盲审与分歧阻断），继续复用 `blind_review.py` 和 `statistics.py`。
+`evaluation/benchmark/readiness.py` 只读检查候选、身份与已有审批，复用入集和覆盖校验，输出安全原因码与缺口；不会创建人工批准或排名。
+`evaluation/chapter/material_candidates.py` 用既有 pypdf、来源句子和 ChapterCreate 协议准备受限页段，固定 PDF/来源哈希并保留原始文字层；粘连、空文本与公式风险仅标待核对，不自动修正。候选保持 private/pending/count=false，原 PDF 和产物只放忽略目录。

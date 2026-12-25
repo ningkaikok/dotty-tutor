@@ -22,8 +22,7 @@ API 仍建议只运行一个 Uvicorn worker；Worker 是单独进程，和 API �
 ```
 
 受保护模式现已提供服务端会话和学生邀请；外网试用仍需 HTTPS 反向代理、密钥管理、备份和监控。
-当前不需要额外 Redis 才能运行首版 Worker。详细优先级见
-[路线图](roadmap.md)。
+当前不需要额外 Redis 才能运行首版 Worker，异步架构取舍见 [ADR-004](adr/004-postgres-job-store-and-circuit-breaker.md)。
 
 ## 服务器准备
 
@@ -307,6 +306,16 @@ docker compose config
 docker compose up --build --detach
 docker compose ps
 ```
+
+如果希望开箱即看到预置的合成演示数据（三人示范班级、已发布互动试卷、错题归因、到期复习与教师复核推翻证据，不依赖任何外部模型或真实学生数据），使用 `demo` profile 启动：
+
+```bash
+docker compose --profile demo up --build --detach
+# 可选：只读验证预置演示数据
+docker compose --profile demo run --rm demo-seed python /app/scripts/seed_demo_bundle.py --verify
+```
+
+`demo-seed` 仅在显式启用 `--profile demo` 时运行，幂等写入固定 ID 数据且不会删除其他记录。
 
 打开 <http://localhost:8080>，通过 Nginx 同源访问前端和 `/api`。产品首页、学生空间、内容生产和错题陪练
 分别位于 `/`、`/learn`、`/studio`、`/mistakes`。仓库的 Nginx

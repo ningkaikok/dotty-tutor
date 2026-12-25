@@ -184,6 +184,7 @@ flowchart TB
 | 错题页面组件 | `apps/web/src/apps/mistake/components/` | 图片裁切、错题录入、确认表单和列表 |
 | TutorInput 交互 | `apps/web/src/apps/mistake/components/TutorInputComposer.tsx`、`TutorObservationReview.tsx`、`useTutorInput.ts` | 统一文字、结构化答案、题图/步骤图、公式候选和画布输入；低置信度观察确认 |
 | 判题证据展示 | `apps/web/src/components/EvaluationEvidence.tsx` | 复用在陪练、变式、复习和学生试卷反馈中的折叠证据视图；仅展示学生侧已知事实 |
+| AI 护栏透视 | `apps/web/src/components/GuardrailInspector.tsx`、`guardrailInspectorView.ts` | 复用在错题陪练与学生做题反馈中的折叠护栏面板，按四段可视化“非确定性模型生成 → 状态机门禁 → 确定性/SymPy 验算 → PostgreSQL 证据入库”及按需读取的 shadow 工具审计，不暴露标准答案 |
 | 教材导入页面 | `apps/web/src/TextbookImport.tsx` | 组合上传和处理链路；运行时与旧教材恢复默认折叠 |
 | 教材导入状态机 | `apps/web/src/apps/textbook/import/useTextbookImport.ts` | 多文件队列、每项分块续传、独立轮询、并发上限、运行时切换及陪练模型配对评测轮询 |
 | 教材导入组件 | `apps/web/src/apps/textbook/import/` | 文件校验、运行时选择、教材库、队列进度和处理结果展示 |
@@ -197,7 +198,7 @@ flowchart TB
 | 交互画布 | `DrawLineCanvas.tsx`、`GeometryCanvas.tsx`、`apps/web/src/InteractiveMathCanvas.tsx` | 画线作答、几何演示和 Tutor 最小点放置画布 |
 | ASGI 组合根 | `apps/api/app.py`、`apps/api/app_factory.py` | 创建 FastAPI、注册路由和注入共享适配器；不承载业务流程 |
 | 教材 HTTP 边界 | `apps/api/routers/textbook_routes.py` | 单页导入、PDF 分块接收、状态查询、资源响应和 Help 接口 |
-| 教材处理服务 | `apps/api/application/services/textbook_processing.py` | PDF 合并校验、首批 OCR/生成和后续批次编排，可由 Route 或 Worker 调用 |
+| 教材处理服务 | `apps/api/application/services/textbook_processing.py`（及 `textbook_base.py`、`textbook_batch_pipeline.py`、`textbook_question_review.py`） | PDF 合并校验、首批 OCR/生成、整卷熔断批处理与单题编辑回滚，可由 Route 或 Worker 调用 |
 | 后台任务用例 | `apps/api/application/textbook_jobs.py` | 把任务 payload 还原为应用服务调用；不复制 OCR 或生成业务流程 |
 | Worker 循环 | `apps/api/application/job_worker.py`、`apps/api/worker.py` | 原子领取任务、续租、取消检查、有限重试和最终状态收敛 |
 | 连续学习入口 | `apps/api/routers/continuous_learning_routes.py`、`apps/api/application/services/continuous_learning.py` | GET 只读聚合学生的作业、错题和到期复习；显式 start 才会准备一项复习题 |
@@ -209,7 +210,7 @@ flowchart TB
 | 教材 OCR 编排 | `apps/api/textbook_ocr_pipeline.py` | 页面探测、连续页段路由、局部 Provider 升级、矢量图页面渲染、结果缓存和审计记录 |
 | OCR 路由与缓存 | `apps/api/ocr_pipeline.py` | 页面信号、Provider 选择、内容寻址缓存键和原子缓存文件 |
 | OCR 来源质量 | `apps/api/ocr_quality.py` | 页面/题块质量门禁、有限重试建议和隔离决策纯函数 |
-| 课程生成 | `apps/api/application/services/lesson_generation.py` | 模型 JSON 生成、稳定题目契约、来源绑定与审校缓存 |
+| 课程生成 | `apps/api/application/services/lesson_generation.py`（及 `lesson_normalization.py`、`lesson_staged_pipeline.py`） | 单次多模态/四阶段 JSON 生成、稳定题目契约、来源绑定、SymPy 核验合并与审校缓存 |
 | OCR 题源切分 | `apps/api/domain/questions/source.py` | 按题号切分 Markdown；显式图注优先、独立题号 bbox 高置信绑定、否则线性回退；歧义图片 fail closed 并审计 |
 | 导入质量报告 | `apps/api/domain/questions/quality.py` | 在整本生成前汇总题数、题号序列、未识别页和图片归属冲突，决定是否允许继续 |
 | 应用工厂 | `apps/api/app_factory.py` | FastAPI 初始化、中间件、安全响应头和请求日志 |
@@ -273,7 +274,7 @@ flowchart TB
 许可默认未确认；课堂或公开分发沿用授权依据与现有发布门禁，私有教程按既有自动检查流程保存。自动识别结果不代表已取得分发许可。
 
 章节制作从统一“我的教材”入口进入；PDF 与课程分别持久化，前端合并导航及列表，使用 `domain/contracts/chapter.py`、
-`application/services/chapter_courses.py` 和 `persistence/chapter_store.py`。
+`application/services/chapter_courses.py`（共享来源修订底座，并将第一代 AI 草稿与学科作答隔离在 `chapter_base.py`、`chapter_ai_generation.py`、`chapter_learning.py`）和 `persistence/chapter_store.py`。互动课件主线由 `application/services/courseware.py`（按阶段拆分为 `courseware_base.py`、`courseware_plan_validation.py`、`courseware_planning.py`、`courseware_generation.py`、`courseware_publishing.py`）复用该来源修订层编排规划、逐页生成、审核与不可变发布。
 纯来源处理与有限模板构造分别在 `domain/chapters/source.py` 和 `templates.py`，沿用已有 OCR 页标记；
 来源保存页范围、页文本、归一化区域、版本与指纹；来源变更追加修订并要求重新审核，
 已发布课程继续通过原有 `lesson_publications` 保存，不覆盖历史题目和作答。
@@ -296,9 +297,7 @@ flowchart TB
 
 离线 `evaluation/chapter/baseline.py` 保留原创合成场景；新增 `real_sources.py` 从外部开放教材 PDF 的文本层
 准备带来源许可、版本、哈希、页码及预期/实际的待复核包，英语复用生产判定器重放。
-两者均不执行 OCR 或模型质量评测。人工决策导入验证材料、包与案例哈希，单次审核始终不计双审金标准。
-真实教材人工复核、跨模型质量和真实参与者学习效果仍需独立验证，见 [增强验收记录](chapter-source-quality-acceptance.md)。
-完整依赖和验收门槛见 [A/B 实施计划](chapter-ab-implementation-plan.md)。
+两者均不执行 OCR 或模型质量评测。人工决策导入验证材料、包与案例哈希，单次审核始终不计双审金标准。真实教材人工复核、跨模型质量和真实参与者学习效果仍需独立验证。
 
 ## 系统内复核、教学媒体与语音
 
@@ -309,7 +308,6 @@ flowchart TB
 客户端不能通过姓名制造独立审核者，也不能把开放教材改名计入人工金标准。
 当前 shared teacher 凭据只能证明同一教师账号，演示模式身份也未经验证。
 未核验的来源决定保持临时状态；技术运行成功、单次人工复核和正式金标准分别呈现。
-工程门禁与人工待办见[本轮验收记录](quality-media-voice-acceptance.md)。
 
 模型盲评位于高级教学工具 `/studio/metrics?tab=evaluation`，普通来源复核无需先配置模型或导入 JSON。
 质量复核的模型对照由 `QualityReviewRunsService` 固定案例版本、指纹与匿名 A/B 分配，
@@ -522,10 +520,7 @@ optional}` 失败记录而不是向上抛出；整体 `ok` 只看非 optional �
 - **轻量 Model Gateway（已完成）**：现有 Runtime 在每次结构化调用前构造内容无关的 `ModelRequest`
   （任务、请求 Provider/Model、超时、回退许可和 Schema 摘要），并用 `ModelResult` 统一实际
   Provider/Model、耗时、错误和 usage；随后适配为兼容的 `modelRun`。Prompt 与模型 output 不进入这两个
-  持久化元数据块，也没有新增独立服务或隐式跨 Provider 回退。
-
-完整阶段、验收标准和何时升级 Redis、OpenTelemetry、LangGraph 或 MCP，见
-[AI 运行治理与后台任务演进计划](runtime-governance-plan.md)。
+  持久化元数据块，也没有新增独立服务或隐式跨 Provider 回退。异步队列与熔断取舍见 [ADR-004](adr/004-postgres-job-store-and-circuit-breaker.md)。
 
 ## OCR 到题目：一条请求的实际流水线
 
@@ -766,8 +761,7 @@ LaTeX 改写成 KaTeX 不支持的字面命令。因此流水线在所有模型�
 判定完成后，前端将作答、耗时、提示层级和判定写入当前互动试卷学习会话；符号判题返回 undecidable 时不包装成
 deterministic incorrect，服务端拒绝用客户端自报结果写入确定性题目的学习证据；只有确定判定后才更新知识点掌握度，
 并把 `incorrect` / `partial` 作答幂等写入个人错题本。前端在学习证据卡显示当前知识点分数与累计作答，
-答错时给出错题本入口；离线记录补传后走相同自动归档逻辑。详细契约见
-[可编程课程与学习闭环](programmable-learning.md)。
+答错时给出错题本入口；离线记录补传后走相同自动归档逻辑。掌握度与判题护栏详见 [ADR-001](adr/001-knowledge-point-identity-and-mastery-v2.md) 与 [ADR-002](adr/002-deterministic-tutor-guardrails.md)。
 
 ## TTS 回退
 
@@ -847,9 +841,7 @@ Docker Compose 使用一次性 `db-migrate` 服务执行相同的 Alembic upgrad
 `DOTTY_TEST_POSTGRES_ADMIN_URL` 创建的一次性数据库。不要让多个 worktree 共享同一个可写开发库；迁移发布顺序为
 `backup → preflight → upgrade → verify → deploy/restart`。
 
-生产版本边界和改造优先级见[路线图](roadmap.md)。
-错题域的数据模型、智能体状态机和代码复用边界见
-[AI 错题陪练产品规划](mistake-coach-plan.md)。
+错题域的确定性判题与状态机边界详见 [ADR-002](adr/002-deterministic-tutor-guardrails.md)。
 
 ### 讲评清单、复习策略与实验边界（2026-09）
 
@@ -861,9 +853,7 @@ Docker Compose 使用一次性 `db-migrate` 服务执行相同的 Alembic upgrad
 
 评测与画像均保持实验边界：人工金标准校验器只把 `sourceKind=human` 且 annotator/reviewer 独立的 case 计入 50 条门槛，并拒绝少于 50 条、缺 reviewer、标注/复核同人、重复 ID 或覆盖不足；synthetic/public/fixture 不计入，仓库只提供少量明确的测试 fixture。Prefix probe 只读取离线 warm/cold/control fixture；只有 warm 阶段高于 cold/control 缓存基线的增量 `cacheHitTokens`，或 explicit 状态有官方 source，才能判支持。三阶段相同的 hidden baseline 不能证明应用前缀复用，缺增量证据时为 `unknown`/`inconclusive`。学习者画像是 feature-flag/shadow context，事实过期、冲突、跨 publication 或包含聊天/敏感字段时排除，不直接改变 mastery 或排期；工具执行仍是 shadow。
 
-当前架构以仓库实际布局与本文件为准；后续演进项（worker 拆分、可观测性等）
-统一记录在 [路线图](roadmap.md) 与 [engineering-roadmap](engineering-roadmap.md)，
-不再维护外部架构图，避免与代码脱节。
+当前架构以仓库实际布局、本文件及 [docs/adr/](adr/) 中的架构决策记录为准，不再维护外部架构图，避免与代码脱节。
 ### 班级个性化作业 MVP
 
 `POST /api/classes/{classId}/assignment-plans/{planId}/personalized` 复用 `AssignmentPlanningService` 的只读聚合上下文，
@@ -960,9 +950,7 @@ Content-Length 超过 12 MiB 返回 413 REQUEST_TOO_LARGE，无效长度返回 4
 保留 upload 完成状态、PDF、OCR 和来源修订，以墓碑及精确 ID marker 隐藏旧章节/生成题目/讲解。
 恢复只处理当前 manifest 拥有且内容未变的墓碑，递增版本，不重开取消任务。
 清理先锁目标 upload 行 `FOR UPDATE` 再盘点；旧派生产物写路径通过共用 guard 先取 `FOR SHARE`
-再检查 active marker。两侧按同一把行锁交接，不能单靠清理事务的隔离级别声称并发安全。
-数据库备份、真实数据恢复演练与普通读取/并发写门禁的实际验收状态见 [独立验收记录](textbook-courseware-acceptance.md)。
-英语真实样本接受后才运行数学代数/几何内容验收；新增 profile 的 smoke 不能视为全学科已支持。
+再检查 active marker。两侧按同一把行锁交接，不能单靠清理事务的隔离级别声称并发安全。英语真实样本接受后才运行数学代数/几何内容验收；新增 profile 的 smoke 不能视为全学科已支持。
 
 ## 前端组件与课件质量扩展
 

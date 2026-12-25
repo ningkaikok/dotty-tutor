@@ -1,134 +1,106 @@
 # Dotty Tutor
 
+**中文** | [English](README.en.md)
+
 [![CI](https://github.com/ningkaikok/dotty-tutor/actions/workflows/ci.yml/badge.svg)](https://github.com/ningkaikok/dotty-tutor/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ningkaikok/dotty-tutor)](https://github.com/ningkaikok/dotty-tutor/releases)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 
-面向中文教材与个人错题复习的 AI 学习平台。
+**以防幻觉 AI 教学为场景的全栈 AI Engineering 参考架构。**
 
-Dotty Tutor 将 PDF 或扫描教材制作成带来源与审校记录的互动课件，试卷保留原题处理与结构化题目生产；
-学生学习空间只负责互动练习、错题陪练、掌握验证和复习，不向学生暴露 OCR、模型或上传配置。
+面向中文教材、试卷与个人错题复习，Dotty Tutor 探索的核心问题是：**当大语言模型天然存在幻觉与行为漂移时，如何用确定性程序、不可变证据链和单人可维护的工程纪律，构建一个严肃、可审计、可恢复的 AI 应用系统。**
 
-> 当前项目处于 MVP 阶段，适合本地体验和受控内测，暂不建议将匿名 API 直接暴露到公网。
+> 当前定位为可本地运行与受控内测的工程参考实现；软件行为已有完整自动化门禁覆盖，但真实课堂教学效果、多租户与公网商业化尚未开展。
 
-![Dotty Tutor 教材练习界面](demo-verified.png)
+![Dotty Tutor 互动练习界面](demo-verified.png)
 
-## 功能
+## 5 个核心 AI 工程设计
 
-### 内容生产工作台（`/studio`）
+相比把 Prompt 套在聊天框外的常见 AI Demo，这个仓库把精力花在了**约束模型权限、降低系统熵增**的工程边界上：
 
-教材先确认学科和页段，再准备来源、确认教学大纲、逐页生成并审核发布课件；练习按教学需要插入。
-试卷沿用原题提取、审校和互动预览。复用大 PDF 分块上传、MinerU/pypdf 双路 OCR、
-多模型生成路径、质量门禁和不可变运行审计。英语与数学真实选定页段的本地试点见
-[课件验收记录](docs/textbook-courseware-acceptance.md)，系统细节见
-[系统架构](docs/architecture.md)。
+| 设计主题 | 核心机制 | 源码与决策记录 |
+| --- | --- | --- |
+| **把 LLM 关进确定性护栏** | 代码独占陪练状态机（`diagnose → explain → practice → verify`），对话永不直接标记 `mastered`，必须过变式验证；答案等价性由受限 AST 白名单驱动的 SymPy 三态判等器裁决（防注入与嵌套幂 DoS） | [stateful_tutor.py](apps/api/application/services/stateful_tutor.py) · [answer_solver.py](apps/api/domain/questions/answer_solver.py) · [ADR-002](docs/adr/002-deterministic-tutor-guardrails.md) |
+| **来源锚定与证据派生** | 教材课件回填真实物理页码与原句 ID，防止模型抄写 OCR 时静默改字；掌握度抛弃累加 EMA，按 `(publication_id, question_id)` 不可变作答证据实时派生，支持教师复核推翻与讲评清单追溯 | [mastery.py](apps/api/domain/learning/mastery.py) · [lecture_checklist.py](apps/api/application/services/lecture_checklist.py) · [ADR-001](docs/adr/001-knowledge-point-identity-and-mastery-v2.md) |
+| **随多模态演进做架构减法** | 错题拍照默认原生多模态直读，失败自动回退 OCR；支持可选单次合并出题（`DOTTY_SINGLE_PASS_GENERATION=1`）并仍走 SymPy 验算；连续重构精简 1.28 万+ 行冗余胶水代码 | [mistake_recognition.py](apps/api/mistake_recognition.py) · [lesson_generation.py](apps/api/application/services/lesson_generation.py) · [ADR-003](docs/adr/003-multimodal-pipeline-simplification.md) |
+| **无中间件的生产级异步任务** | 直接用 PostgreSQL 实现租约队列、心跳续租、幂等续做与 SSE 流式进度推送；批处理熔断器区分上游 401/429/超时与单题业务隔离；入队冻结非密钥 `RunSnapshot` 防止运行时配置漂移 | [job_store.py](apps/api/persistence/job_store.py) · [job_worker.py](apps/api/application/job_worker.py) · [ADR-004](docs/adr/004-postgres-job-store-and-circuit-breaker.md) |
+| **反 AI-Slop 工程纪律** | CI 脚本强制只准在外部边界（模型/OCR/TTS）使用 Mock，禁止业务时间逻辑用 `time.sleep`；按 Python 真实导入图精准跑受影响测试；OpenAPI → TypeScript 漂移门禁与反证消融记录 | [check_test_discipline.py](scripts/check_test_discipline.py) · [test-changed.py](scripts/test-changed.py) · [ADR-005](docs/adr/005-anti-slop-testing-and-ablation.md) |
 
-### 学生学习空间（`/learn`）
+## 系统边界一览
 
-只暴露学习本身，不暴露 OCR、模型和上传配置：互动课件、七种题型交互、分层 Help、可编程课程播放器，
-以及断网可恢复的学习会话与掌握度记录。
+前后端采用模块化单体分层：React 19 只通过 `/api` 与 SSE 通信，所有不确定性外部依赖被隔离在后端 Runtime 适配器之后，核心状态转换、判题和证据持久化完全留在确定性代码与 PostgreSQL 事务中。
 
-### 教师工作台（`/teacher`）
+```mermaid
+flowchart LR
+  Web["React 19 + TS 前端<br/>学生空间 / 教师工作台"] -->|"/api & SSE"| API["FastAPI 路由与编排"]
 
-面向单机单库内的教师试用：创建班级、维护本地学生名单、基于班级掌握度和错因证据生成作业计划，
-审阅并确认作业指派，再查看单次作业的完成率和知识点掌握分布。登录、角色权限和多租户隔离仍未加入。
+  subgraph Guardrails["确定性护栏层（代码与事务）"]
+    SM["陪练状态机<br/>StatefulTutor"]
+    Solver["受限 AST + SymPy<br/>三态判等器"]
+    Evidence["不可变快照 / 来源锚定<br/>Mastery v2 派生"]
+    Jobs["PostgreSQL Job Store<br/>租约 · 熔断 · RunSnapshot"]
+  end
 
-### AI 错题陪练（`/mistakes`）
+  subgraph Nondeterministic["不确定性外部边界（可替换适配器）"]
+    LLM["多模态 / 推理模型<br/>OpenAI-Compatible · DeepSeek · Ollama · Codex · Mock"]
+    OCR["OCR 双路<br/>MinerU · pypdf"]
+    TTS["语音三级回退<br/>Azure · Qwen3-TTS · Web Speech"]
+  end
 
-拍照录题、错误原因归因、单题多轮陪练线程、变式掌握验证和版本化复习策略（旧数据兼容 1/3/7 天），形成完整闭环。
-产品设计见 [AI 错题陪练产品规划](docs/mistake-coach-plan.md)。
-
-### 平台
-
-- **语音三级回退**：Azure Speech → Qwen3-TTS → 浏览器 Web Speech。
-- **持久化**：PostgreSQL JSONB 存储题目、审校结果与学习证据；Job Store + 独立 Worker 执行长任务。
-
-## 工作流程
-
-```text
-产品首页
-  ├─ 学生学习空间：已发布互动试卷 / 错题陪练 / 掌握与复习
-  │    └─ AI 错题陪练：拍照错题 → 确认归类 → 多轮陪练 → 变式验证 → 复习计划
-  ├─ 教师工作台：班级 → 掌握度证据 → 作业计划审阅 → 确认指派 → 作业看板
-  └─ 内容生产工作台：材料 → 来源准备 → 教材大纲/课件或试卷原题 → 审校 → 发布预览
+  API --> Guardrails
+  Jobs --> Worker["并发 Python Worker"]
+  Guardrails --> DB[("PostgreSQL JSONB + FTS")]
+  Guardrails -.->|"严格 Schema + 回退"| Nondeterministic
 ```
 
-登录鉴权、微信内体验和更完整的数学判题属于后续生产化范围，按[产品规划](docs/mistake-coach-plan.md)逐步评估。
+## 3 分钟零密钥开箱体验
 
-## 技术栈
-
-| 层 | 技术 |
-| --- | --- |
-| 前端 | React 19、React Router、TypeScript、Vite、KaTeX |
-| API | FastAPI、Pydantic、Uvicorn |
-| 数据 | PostgreSQL、SQLAlchemy、JSONB、本地文件资源 |
-| OCR | MinerU、pypdf |
-| 模型 | Ollama、Codex CLI、Mock 回退 |
-| TTS | Azure Speech、Qwen3-TTS、Web Speech API |
-| 工程结构 | pnpm workspace monorepo（apps/web + apps/api）、uv 精确锁定 |
-| 测试与门禁 | Vitest、unittest、Playwright E2E、Ruff、ESLint、Pyright（basic）、OpenAPI 类型漂移检查 |
-
-## 快速开始
-
-本地开发推荐"本机服务 + Docker PostgreSQL"，可直接复用本机的 Codex 登录、MinerU 环境和
-Qwen3-TTS 缓存：
-
-下面的配置复制只适用于全新数据库。已有数据或切换 worktree 时，应复用原 checkout 的 `.env` 和 `.env.local`；
-PostgreSQL 初始化后，仅修改 `.env` 中的密码不会改变持久卷里已有的数据库密码。详情见[本地开发指南](docs/development.md)。
-
-```bash
-# 仅全新本地数据库执行
-cp .env.docker.example .env
-cp .env.local.example .env.local
-# 将 .env.local 的 POSTGRES_PASSWORD 改成 .env 中相同的值
-scripts/dev-local.sh
-```
-
-打开 <http://localhost:59174>，从首页选择入口。最简单的体验方式是 Docker Compose（默认使用 Mock 模型，
-不下载模型权重）：
+不需要配置任何大模型 API Key 或 GPU。使用 Docker Compose 的 `demo` profile 启动，会自动完成数据库迁移并幂等灌入一套完全合成的示范数据（三人班级、已发布互动试卷、错题归因、到期复习与教师复核推翻记录）：
 
 ```bash
 git clone https://github.com/ningkaikok/dotty-tutor.git
 cd dotty-tutor
 
 cp .env.docker.example .env
-# 编辑 .env，为 POSTGRES_PASSWORD 设置一个长且只包含 URL 安全字符的随机密码
-docker compose up --build --detach
+# 编辑 .env，为 POSTGRES_PASSWORD 设置一个仅含字母/数字/下划线/短横线的随机密码
+docker compose --profile demo up --build --detach
 ```
 
-打开 <http://localhost:8080>；PostgreSQL 和教材文件保存在命名卷中。
+启动完成后打开 <http://localhost:8080>，可直接体验：
 
-本机开发页（`59174`，走本机 FastAPI `8010` 和仓库内 `data/`）与 Docker 页面（`8080`，走容器内服务
-和命名卷）是两套独立环境，不要混用同一批教材。完整环境变量、模型与 OCR 配置、手动安装步骤见
-[本地开发指南](docs/development.md)；Docker 运维见[部署文档](docs/deployment.md)。
+- **学生学习空间（`/learn`）**：打开预置互动试卷作答，体验分层提示、确定性判题证据、可展开的 **AI 护栏透视面板**与断网可恢复会话。
+- **AI 错题陪练（`/mistakes`）**：查看已归因错题，体验代码控制的多轮状态机陪练、**AI 护栏透视（含服务端 Shadow 工具审计）**、变式验证与间隔复习。
+- **教师工作台（`/teacher`）**：查看合成演示班的知识点掌握分布、教师推翻复核证据与自动聚合的共性错题讲评清单。
+- **内容生产与教材管理（`/studio`）**：体验可续传 PDF 上传、教材课件制作与不可变发布流程（接入 Ollama / DeepSeek / OpenAI 兼容接口后可用真实模型）。
 
-## 文档
+如需干净空库启动（不灌入演示数据），直接运行 `docker compose up --build --detach`。本地热更新开发（复用本机 MinerU / Codex / Ollama）见 [本地开发指南](docs/development.md)。
 
-完整分类、阅读顺序和文档维护职责见 [文档索引](docs/README.md)。常用入口：
+## 功能范围与实验性边界
 
-- [本地开发](docs/development.md)与[部署运维](docs/deployment.md)。
-- [代码地图](docs/codebase-guide.md)、[系统架构](docs/architecture.md)与[API](docs/api.md)。
-- [当前优先级](docs/roadmap.md)、[产品路线图](docs/product-roadmap.md)与[工程路线图](docs/engineering-roadmap.md)。
-- [参与贡献](CONTRIBUTING.md)、[安全策略](SECURITY.md)、[支持说明](SUPPORT.md)与[变更记录](CHANGELOG.md)。
+- **核心主链路（持续维护）**：教材/试卷导入与来源锚定课件制作、学生互动练习与连续学习、原生多模态错题陪练与变式复习、教师班级看板与共性错题讲评清单。
+- **可选 / 实验性模块**：教学短视频渲染（SVG → CairoSVG → FFmpeg）、步骤语音追问（本地 Whisper / 云转写）以及系统内模型匿名盲评与金标准统计（`/studio/metrics`）。核心体验不依赖这些模块。
+- **明确暂缓**：多租户 SaaS、公网商业化运营、账号找回与大规模真实教学对照试验。
 
-## 测试
+## 技术栈与质量门禁
 
-完整门禁命令见 [AGENTS.md](AGENTS.md#验证与交付)，环境与夹具见 [开发指南](docs/development.md#测试)。
-GitHub Actions 执行后端 Python 矩阵、前端静态检查与测试、API 类型漂移、E2E、Docker 健康检查及 CodeQL。
-工作流通过不等于已部署或已验证真实教学效果。
+| 层 | 选型与门禁 |
+| --- | --- |
+| 前端 | React 19、React Router、TypeScript、Vite、KaTeX；ESLint、Vitest + RTL、Playwright E2E、`pnpm check:api` OpenAPI 类型漂移检查 |
+| 后端 | FastAPI、Pydantic、SQLAlchemy、Alembic、SymPy；Ruff、Pyright、隔离模板库并行 PostgreSQL 测试、反滥用 Mock 纪律检查 |
+| 数据与异步 | PostgreSQL（JSONB、GIN 全文检索、行锁与 advisory lock）、PostgreSQL Job Store + 并发 Worker、SSE 进度推送、可选私有对象存储 |
+| 外部 Runtime | OpenAI 兼容接口 / DeepSeek / Ollama / Codex CLI / Mock；MinerU / pypdf；Azure Speech / Qwen3-TTS / Web Speech |
+| 工程结构 | pnpm workspace monorepo + `uv.lock` 精确锁定；GitHub Actions 按路径分流执行全套门禁、Docker 健康检查与 CodeQL |
 
-## 参与开发
+完整本地验证命令见 [AGENTS.md](AGENTS.md#验证与交付)。
 
-请优先通过 Issue 讨论问题和方案，代码修改使用独立分支并通过 Pull Request 合并。提交前请
-按 AGENTS.md 执行相关门禁，不要提交 `.env`、模型权重、教材文件、`data/` 或构建产物。
+## 文档与架构决策导航
 
-参与前请阅读[贡献指南](CONTRIBUTING.md)和[行为准则](CODE_OF_CONDUCT.md)。安全漏洞请按照
-[安全策略](SECURITY.md)私下报告，不要创建公开 Issue。
+- **架构决策记录（推荐先读）**：[ADR-001 知识点与掌握度](docs/adr/001-knowledge-point-identity-and-mastery-v2.md) · [ADR-002 确定性护栏](docs/adr/002-deterministic-tutor-guardrails.md) · [ADR-003 多模态瘦身](docs/adr/003-multimodal-pipeline-simplification.md) · [ADR-004 PG 队列与熔断](docs/adr/004-postgres-job-store-and-circuit-breaker.md) · [ADR-005 测试纪律与消融](docs/adr/005-anti-slop-testing-and-ablation.md)
+- **常青文档**：[文档总索引](docs/README.md) · [系统架构](docs/architecture.md) · [代码地图](docs/codebase-guide.md) · [API 契约](docs/api.md) · [用户任务与反证消融](docs/user-task-ablation.md)
+- **开发与运维**：[本地开发](docs/development.md) · [部署运维](docs/deployment.md) · [变更记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
 
 ## 许可证
 
-除非文件中另有声明，本项目的代码和原创文档使用
-[Apache License 2.0](LICENSE) 授权。第三方依赖、模型、教材和用户上传内容分别遵循其原始
-许可证或权利声明，不因本仓库许可证而自动获得授权。
+除另有声明外，本项目代码与原创文档使用 [Apache License 2.0](LICENSE) 授权。第三方依赖、模型、教材和用户上传内容分别遵循其原始许可证或权利声明。
