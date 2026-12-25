@@ -230,7 +230,13 @@ function continuousActionLabel(kind: string, learnerStatus?: string): string {
 
 function QueueItem({ row, index }: { row: QueueRow; index: number | string }) {
   return (
-    <li className="today-queue-row">
+    <li
+      className="today-queue-row"
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest("button, a, input, select")) return;
+        row.onAction();
+      }}
+    >
       <span className="today-queue-index" aria-hidden="true">{index}</span>
       <div className="today-queue-body"><h3>{row.title}</h3><p>{row.description}</p></div>
       <span className="today-queue-badge">{row.badge}</span>

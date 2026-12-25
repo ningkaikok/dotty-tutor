@@ -87,7 +87,11 @@ class ClassroomStore(DatabaseStore):
                 .order_by(class_memberships.c.display_name.asc(), class_memberships.c.learner_id.asc())
             ).mappings().all()
             assignment_rows = connection.execute(
-                select(assignments, lesson_publications.c.title.label("publication_title"))
+                select(
+                    assignments,
+                    lesson_publications.c.title.label("publication_title"),
+                    lesson_publications.c.lesson_ids_json,
+                )
                 .select_from(assignments.join(
                     lesson_publications,
                     assignments.c.publication_id == lesson_publications.c.publication_id,

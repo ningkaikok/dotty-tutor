@@ -47,7 +47,10 @@ class DemoBundleContractTests(unittest.TestCase):
 )
 class DemoBundleIntegrationTests(PostgresTestCase):
     def test_seed_is_idempotent_and_populates_teacher_views(self) -> None:
-        from scripts.seed_demo_bundle import seed_bundle
+        from scripts.seed_demo_bundle import DEMO_CHAPTER_ID, seed_bundle
+
+        from persistence.app_store import AppStore
+        from persistence.chapter_store import ChapterStore
 
         first = seed_bundle(self.database_url, data_root=self.data_root)
         second = seed_bundle(self.database_url, data_root=self.data_root)
@@ -55,3 +58,12 @@ class DemoBundleIntegrationTests(PostgresTestCase):
         self.assertEqual(first["verified"], True)
         self.assertGreaterEqual(first["commonMistakeCount"], 1)
         self.assertGreater(first["evidenceRefCount"], 0)
+
+        store = AppStore(database_url=self.database_url, data_root=self.data_root)
+        try:
+            classroom = store.get_class(first["classId"])
+            self.assertIsNotNone(classroom)
+            self.assertEqual(classroom["assignments"][0]["questionCount"], 3)  # type: ignore[index]
+            self.assertIsNotNone(ChapterStore(engine=store.engine).load_chapter(DEMO_CHAPTER_ID))
+        finally:
+            store.close()

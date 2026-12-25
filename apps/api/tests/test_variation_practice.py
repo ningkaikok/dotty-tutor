@@ -444,6 +444,29 @@ class VariationPracticeTests(PostgresTestCase):
         blocked = self.client.post("/api/mistakes/mistake-1/variations")
         self.assertEqual(blocked.status_code, 409)
 
+    def test_mock_mode_variation_generator_produces_deterministic_choice_question(self) -> None:
+        from application.services.lesson_generation import (
+            generate_variation_lesson,
+            runtime,
+        )
+
+        original_selection = runtime.selection
+        try:
+            runtime.selection = original_selection.__class__(
+                provider="mock",
+                model="demo",
+            )
+            service = VariationService(generator=generate_variation_lesson)
+            mistake = self.mistakes.get("mistake-1") or {}
+            generated = service.generate(mistake, 1)
+        finally:
+            runtime.selection = original_selection
+
+        question = generated["questionPayload"]["question"]
+        self.assertEqual(question["questionType"], "choice")
+        self.assertEqual(question["correctAnswers"], ["B"])
+        self.assertGreaterEqual(len(question["contentBlocks"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

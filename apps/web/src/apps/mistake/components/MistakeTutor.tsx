@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Notice, Skeleton } from "../../../components/ui";
 import { confirmMistake } from "../../../api/mistakes";
+import { loadTutorToolEvents } from "../../../api/tutoring";
 import { QuestionAnswer } from "../../../components/QuestionAnswer";
 import { RichText } from "../../../RichText";
 import { displayedPrompt } from "../../../questionPresentation";
-import type { MistakeErrorReason, MistakeItem, TutorStage } from "../../../types/index";
+import type { MistakeErrorReason, MistakeItem, TutorStage, TutorToolEvent } from "../../../types/index";
 import type { TutorCanvasState } from "../../../types/tutoring";
 import { EvaluationEvidence } from "../../../components/EvaluationEvidence";
+import { GuardrailInspector } from "../../../components/GuardrailInspector";
+import { buildTutorGuardrailTrace } from "../../../components/guardrailInspectorView";
 import { resolveMistakeAttribution } from "../attribution";
 import { useMistakeTutor } from "../useMistakeTutor";
 import { ERROR_REASONS } from "../errorReasons";
@@ -63,10 +66,18 @@ export function MistakeTutor({ item, autoContinue = false, onMastered }: Mistake
   const [savingReason, setSavingReason] = useState(false);
   const [reasonError, setReasonError] = useState("");
   const [canvasState, setCanvasState] = useState<TutorCanvasState | null>(null);
+  const [toolEvents, setToolEvents] = useState<TutorToolEvent[]>([]);
+  const [loadingTools, setLoadingTools] = useState(false);
+  const loadedToolsKey = useRef("");
 
   useEffect(() => {
     messagesEnd.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [state.thread?.messageCount]);
+
+  useEffect(() => {
+    setToolEvents([]);
+    loadedToolsKey.current = "";
+  }, [state.thread?.threadId]);
 
   if (state.loading) return <Skeleton label="正在恢复这道题的辅导上下文…" />;
   if (!state.thread) return <Notice tone="danger">{state.error || "无法创建辅导记录"}</Notice>;
@@ -77,6 +88,20 @@ export function MistakeTutor({ item, autoContinue = false, onMastered }: Mistake
   const understanding = visibleStage(thread.stage) === "understanding";
   const hasSubmittedTurn = Boolean(thread.messages?.some((message) => message.role === "student"));
   const attribution = resolveMistakeAttribution(item.errorReason, thread.messages);
+  const latestAssistantMessage = [...(thread.messages ?? [])].reverse().find((message) => message.role === "assistant");
+
+  const loadInspectorTools = () => {
+    const key = `${thread.threadId}:${thread.messageCount}`;
+    if (loadingTools || loadedToolsKey.current === key) return;
+    loadedToolsKey.current = key;
+    setLoadingTools(true);
+    void loadTutorToolEvents(thread.threadId)
+      .then((events) => setToolEvents(Array.isArray(events) ? events : []))
+      .catch(() => {
+        // 工具审计读取失败时不打断陪练主流程，保留已有四段护栏视图。
+      })
+      .finally(() => setLoadingTools(false));
+  };
 
   const attachPhoto = async (file: File) => {
     try {
@@ -279,6 +304,20 @@ export function MistakeTutor({ item, autoContinue = false, onMastered }: Mistake
               </Button>
             </div>}
             {understanding && <small className="tutor-context-note">仅保存结构化状态、摘要和必要消息；不会无限重放全部对话。</small>}
+            {latestAssistantMessage && (
+              <GuardrailInspector
+                trace={buildTutorGuardrailTrace({
+                  message: latestAssistantMessage,
+                  stage: thread.stage,
+                  mistakeStatus: item.status,
+                  modelRun: item.questionPayload.modelRun,
+                  question,
+                  toolEvents,
+                })}
+                loadingTools={loadingTools}
+                onExpand={loadInspectorTools}
+              />
+            )}
             {(thread.stage === "practice" || thread.stage === "verify") && (
               <VariationPractice
                 mistakeId={item.mistakeId}

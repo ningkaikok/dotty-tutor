@@ -189,6 +189,7 @@
   box-shadow: var(--shadow-sm);
   transition: border-color .18s var(--ease-apple), box-shadow .18s var(--ease-apple);
 }
+.today-queue-row:not(.today-queue-skeleton) { cursor: pointer; }
 .today-queue-row:hover { border-color: var(--c-line-strong); box-shadow: var(--shadow-md); }
 
 .today-queue-index {

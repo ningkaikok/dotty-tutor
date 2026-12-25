@@ -22,7 +22,11 @@ from application.services.courseware_ai_review import CoursewareAiReviewService
 from application.services.courseware_automation import CoursewareAutomationService
 from application.services.courseware_search import CoursewareSearchService
 from application.services.courseware_unit import CoursewareUnitService
-from application.services.lesson_generation import generate_lesson, question_payload
+from application.services.lesson_generation import (
+    generate_lesson,
+    generate_variation_lesson,
+    question_payload,
+)
 from application.services.lesson_media import LessonMediaService
 from application.services.material_courses import MaterialCourseService
 from application.services.personalized_assignment import PersonalizedAssignmentService
@@ -306,7 +310,7 @@ app.include_router(build_tutor_search_router(
 # 计分变式练习与自由对话分开持久化。这样作答证据保持不可变，掌握度和复习策略也不会依赖
 # 难以稳定重放的聊天文本。
 variation_store = VariationStore(engine=store.engine)
-variation_service = VariationService(generator=generate_lesson)
+variation_service = VariationService(generator=generate_variation_lesson)
 review_store = ReviewStore(engine=store.engine)
 app.include_router(build_practice_router(
     mistake_store=mistake_store,

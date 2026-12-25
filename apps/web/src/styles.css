@@ -19,6 +19,44 @@
 .evaluation-evidence-parts li { display: flex; justify-content: space-between; gap: 12px; }
 .evaluation-evidence-parts strong { color: var(--c-brand); font-size: 12px; }
 
+/* AI 护栏透视面板（GuardrailInspector）：做题页与错题陪练共用，按路由懒加载时共享全局样式。 */
+.guardrail-inspector { margin-top: 12px; border: 1px solid var(--c-line-strong); border-radius: var(--radius-md); background: var(--c-surface); box-shadow: var(--shadow-sm); font-size: 13px; color: var(--c-ink-soft); }
+.guardrail-inspector-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 40px; padding: 10px 14px; cursor: pointer; list-style: none; }
+.guardrail-inspector-summary::-webkit-details-marker { display: none; }
+.guardrail-inspector-title { display: inline-flex; align-items: center; gap: 6px; color: var(--c-ink); font-weight: 700; letter-spacing: -0.01em; }
+.guardrail-inspector-title::before { content: "▸"; color: var(--c-brand); font-size: 12px; transition: transform 160ms var(--ease-apple); }
+.guardrail-inspector[open] .guardrail-inspector-title::before { transform: rotate(90deg); }
+.guardrail-inspector-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.guardrail-badge { padding: 2px 8px; border-radius: var(--radius-pill); background: var(--c-surface-tint); border: 1px solid var(--c-line); color: var(--c-ink-soft); font-size: 11px; font-weight: 600; }
+.guardrail-inspector-body { padding: 12px 14px 14px; border-top: 1px solid var(--c-line); background: var(--c-surface-tint); border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.guardrail-inspector-lead { margin: 0 0 12px; color: var(--c-ink-soft); font-size: 12px; line-height: 1.6; }
+.guardrail-inspector-lead strong { color: var(--c-ink); }
+.guardrail-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.guardrail-step { display: flex; flex-direction: column; gap: 6px; padding: 11px 12px; border: 1px solid var(--c-line); border-radius: var(--radius-sm); background: var(--c-surface); }
+.guardrail-step.boundary-nondeterministic { border-left: 3px solid var(--c-accent-strong); }
+.guardrail-step.boundary-deterministic { border-left: 3px solid var(--c-on-success-soft); }
+.guardrail-step.boundary-storage { border-left: 3px solid var(--c-on-info-soft); }
+.guardrail-step-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.guardrail-step-head strong { color: var(--c-ink); font-size: 13px; }
+.guardrail-step-index { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: var(--radius-pill); background: var(--c-surface-tint); color: var(--c-ink); font-size: 11px; font-weight: 700; flex-shrink: 0; }
+.guardrail-boundary-pill { margin-left: auto; padding: 1px 7px; border-radius: var(--radius-pill); font-size: 11px; font-weight: 700; }
+.guardrail-boundary-pill.nondeterministic { background: var(--c-accent-soft); color: var(--c-on-accent-soft); }
+.guardrail-boundary-pill.deterministic { background: var(--c-success-soft); color: var(--c-on-success-soft); }
+.guardrail-boundary-pill.storage { background: var(--c-info-soft); color: var(--c-on-info-soft); }
+.guardrail-step-summary { margin: 0; color: var(--c-ink-muted); font-size: 12px; line-height: 1.5; }
+.guardrail-fact-list { display: grid; gap: 4px; margin: 2px 0 0; padding-top: 6px; border-top: 1px dashed var(--c-line); }
+.guardrail-fact-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; }
+.guardrail-fact-row dt { color: var(--c-ink-muted); flex-shrink: 0; }
+.guardrail-fact-row dd { margin: 0; color: var(--c-ink); font-weight: 600; text-align: right; word-break: break-word; }
+.guardrail-tools { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--c-line); }
+.guardrail-tools-heading { display: block; margin-bottom: 6px; color: var(--c-ink); font-size: 12px; font-weight: 700; }
+.guardrail-tools-loading { margin: 0; color: var(--c-ink-muted); font-size: 12px; }
+.guardrail-tool-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.guardrail-tool-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--c-surface); border: 1px solid var(--c-line); font-size: 12px; }
+.guardrail-tool-list code { color: var(--c-brand); font-weight: 700; }
+.guardrail-tool-decision { padding: 1px 6px; border-radius: var(--radius-pill); background: var(--c-info-soft); color: var(--c-on-info-soft); font-size: 11px; font-weight: 600; }
+.guardrail-tool-list small { color: var(--c-ink-muted); }
+
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; min-height: 100dvh; overflow-x: clip; padding-bottom: env(safe-area-inset-bottom); }
 button, textarea, select { font: inherit; }

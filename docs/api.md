@@ -99,8 +99,6 @@ AI 任务同一来源/记录版本重复入队返回同一任务，单次执行�
 所有草稿仍需教师显式审核才可发布；教师保存数字答案及改写题干后，课程块与判题内容同步。
 编辑字段增加 `exampleText`、`hints` 和 `teacherVariants`；英语原文阅读块不被 `conceptMarkdown` 覆盖。
 
-实施、测试与真实教材人工验收边界见 [A/B 计划](chapter-ab-implementation-plan.md)。
-
 ## 系统内质量复核
 
 受保护模式仅教师可访问，演示模式用于可信本机数据。审核者身份从服务端取得，
@@ -119,7 +117,7 @@ AI 任务同一来源/记录版本重复入队返回同一任务，单次执行�
 
 案例的 `sourceKind` 与 `counted` 由服务端决定，开放教材案例不计人工金标准。
 来源通过 `sourceAssetId` 对应的配置受管素材或已有 `uploadId` 解析，服务端校验实际 SHA-256 与原页摘录；文件路径不接受客户端指定。`sourceVerifiedHash` 记录实际文件哈希。来源核验未完成时决定保持 `provisional`，状态为 `decision_recorded_pending_source`，不能宣称教材验收通过。
-保存人工意见不占模型工作配额。可用范围和未完成的人工条件见[验收记录](quality-media-voice-acceptance.md)。
+保存人工意见不占模型工作配额。
 
 收件箱的 `chapterId` 与 `uploadId` 同时提供时取交集。`includeReviewed` 默认 `false`，控制来源案例 `items` 是否包含已完成决定；`pendingCount`、`reviewedCount`、`unlinkedCount` 始终统计该筛选范围，`total` 是返回的 `items` 数量。待审包括未核验、待人工复核、已记录临时决定及要求修改的案例；接受或拒绝当前版本视为已记录最终意见。
 
@@ -318,9 +316,7 @@ PDF 会在浏览器上传前和后端合并后检查 `%PDF-` 文件头与 `%%EOF
 发布时若只有部分题目未通过自动修复，响应包含 `qualityRecovery`，异常题被隔离，其余题目正常发布；
 若全部题目均不合格，接口返回 `409`，`detail.code` 为 `publication_quality_blocked`，并包含脱敏后的
 题目 ID 与校验错误，便于日志聚合和开发排查。
-发布时要求试卷内每道题的质量状态明确为 `ready`，学生接口只返回 `published` 试卷。课程块 Schema、
-渲染器扩展方式和掌握度计算见
-[可编程课程与学习闭环](programmable-learning.md)。
+发布时要求试卷内每道题的质量状态明确为 `ready`，学生接口只返回 `published` 试卷。掌握度计算详见 [ADR-001](adr/001-knowledge-point-identity-and-mastery-v2.md)。
 
 作答同步请求中的每个 `attemptId` 应由客户端稳定生成。请求只提交 `questionId`、答案和判定，不提交可信的
 知识点字符串；服务端使用当前会话绑定的 `publicationId` 查找发布题目并解析知识点。题目不属于试卷时返回
@@ -511,8 +507,7 @@ curl -X POST http://127.0.0.1:8010/api/help \
 发布响应的 `reviewRecords` 与草稿记录保持一致，`pageIds` 为字符串列表。摘录校验忽略 OCR 产生的标题和行内格式标记，保留措辞一致性检查；它不证明讲解语义正确。
 私有教程可在没有对外分发许可的情况下保存教师快照，学生接口仍拒绝读取；课堂和公开发布仍要求真实许可与署名。草稿预览仅在教师端复用已有数据与播放器，不提交学生作答。
 
-旧教材产物清理由独立 CLI 的精确 manifest 撤回，不新增删除 HTTP 端点。保留上传完成状态、原文件、OCR 与来源修订；普通读取应过滤 manifest 内旧生成 ID。
-工程验收、真实教材复核及实际清理结果见 [验收记录](textbook-courseware-acceptance.md)，不能把接口存在视为验收通过。
+旧教材产物清理由独立 CLI 的精确 manifest 撤回，不新增删除 HTTP 端点。保留上传完成状态、原文件、OCR 与来源修订；普通读取应过滤 manifest 内旧生成 ID。接口存在不代表内容验收通过。
 
 
 | 方法 | 路径 | 说明 |
@@ -661,9 +656,7 @@ TutorInput 的 `schemaVersion` 为 `tutor-input-v1`。图片观察返回 `facts`
 
 连续学习入口按未完成作业续做、待确认错题、已确认错题订正、到期复习和新的自由练习排序；服务端仍以学习会话、作答、错题阶段和复习计划作为事实来源。`GET /api/learning/next` 只读取这些记录，复习变式题只由显式 `POST /api/learning/next/start` 准备；完成某一步后，前端继续使用既有作答、订正或复习接口。
 
-本地运行后可访问 <http://127.0.0.1:8010/docs> 查看 FastAPI 自动生成的完整 OpenAPI 页面。
-
-具体数据模型和交付顺序见[AI 错题陪练产品规划](mistake-coach-plan.md)。
+本地运行后可访问 <http://127.0.0.1:8010/docs> 查看 FastAPI 自动生成的完整 OpenAPI 页面。确定性陪练状态机与验算设计见 [ADR-002](adr/002-deterministic-tutor-guardrails.md)。
 ### 个性化作业和归因快照补充
 
 个性化作业生成的是全班共用的一份新试卷，不按学生拆分；模型只接收学科、学段、聚合掌握度/错因、目标、无身份

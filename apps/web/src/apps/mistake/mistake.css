@@ -93,7 +93,7 @@
 .mistake-published-source span { color: var(--c-brand); font-size: 12px; font-weight: 800; letter-spacing: .08em; }
 .mistake-published-source strong { font-size: 18px; line-height: 1.45; }
 .mistake-source-card > div { padding: 20px; }
-.mistake-source-card > div > span { color: var(--c-brand); font-size: 12px; font-weight: 800; letter-spacing: .08em; }
+.mistake-source-card > div > span { display: block; margin-bottom: 8px; color: var(--c-brand); font-size: 12px; font-weight: 800; letter-spacing: .08em; }
 .mistake-source-card .math-display { margin: 13px 0; line-height: 1.6; }
 .mistake-source-card ol { padding-left: 22px; color: var(--c-ink-soft); }
 .mistake-source-card > small { display: block; padding: 12px 20px; color: var(--c-ink-muted); background: var(--c-surface-tint); }

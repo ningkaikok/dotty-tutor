@@ -255,3 +255,17 @@ export interface TutorTurnResult {
     };
   };
 }
+
+export interface TutorToolEvent {
+  eventId: string;
+  threadId: string;
+  inputId?: string | null;
+  toolName: string;
+  policyVersion: string;
+  decision: string;
+  reason: string;
+  executionStatus: string;
+  proposal?: Record<string, unknown>;
+  resultRef?: Record<string, unknown>;
+  createdAt: number;
+}
