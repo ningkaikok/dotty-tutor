@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,13 +27,16 @@ if str(API_ROOT) not in sys.path:
 
 from application.services.assignment_planning import AssignmentPlanningService
 from application.services.lecture_checklist import LectureChecklistService
+from domain.questions.pipeline import build_question_content_blocks
 from persistence.app_store import AppStore
 from persistence.assignment_planning_store import AssignmentPlanningStore
+from persistence.chapter_store import ChapterStore
 from persistence.database import resolve_database_url
 from persistence.mistake_store import MistakeStore
 from persistence.review_store import ReviewStore
 
 SEED_TIME = 1_720_000_000.0
+DEMO_CHAPTER_ID = "demo-pack-chapter-1"
 
 
 class DemoBundleError(RuntimeError):
@@ -55,28 +59,60 @@ def mistake_id(learner_id: str, publication_id: str, question_id: str) -> str:
     return f"paper-{hashlib.sha256(identity).hexdigest()[:32]}"
 
 
-def _question_specs(manifest: dict[str, Any]) -> list[dict[str, str]]:
+def _question_specs(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         {
             "lessonId": "demo-pack-lesson-1",
             "questionId": "demo-pack-question-1",
+            "questionNumber": "1",
+            "questionType": "choice",
+            "chapter": "分数与方程",
             "title": "合成练习一 · 分数比较",
             "knowledgePoint": "分数比较",
-            "prompt": "比较 1/2 与 2/3 的大小，并写出理由。",
+            "prompt": "比较 $\\frac{1}{2}$ 与 $\\frac{2}{3}$ 的大小，下列结论正确的是（  ）。",
+            "givens": ["已知两个分数：1/2 与 2/3", "可通分到公分母 6 后比较分子大小"],
+            "options": ["A. 1/2 > 2/3", "B. 1/2 < 2/3", "C. 1/2 = 2/3", "D. 无法比较"],
+            "correctAnswer": "B",
+            "correctAnswers": ["B"],
+            "answerSpec": None,
         },
         {
             "lessonId": "demo-pack-lesson-2",
             "questionId": "demo-pack-question-2",
+            "questionNumber": "2",
+            "questionType": "fill-blank",
+            "chapter": "分数与方程",
             "title": "合成练习二 · 分数运算",
             "knowledgePoint": "分数运算",
-            "prompt": "计算 1/3 + 1/6，并写出通分步骤。",
+            "prompt": "计算 $\\frac{1}{3} + \\frac{1}{6}$：先通分为公分母 6，再写出最简结果。",
+            "givens": ["1/3 = 2/6", "同分母分数相加，分母不变，分子相加后约分"],
+            "options": [],
+            "blanks": [
+                {"id": "b1", "label": "通分后的分子之和", "answerType": "numeric", "correctAnswers": ["3"], "tolerance": 0.0, "unit": ""},
+                {"id": "b2", "label": "最简分数结果", "answerType": "numeric", "correctAnswers": ["1/2", "0.5"], "tolerance": 0.0, "unit": ""},
+            ],
+            "correctAnswer": "1/2",
+            "correctAnswers": ["1/2", "0.5"],
+            "answerSpec": None,
         },
         {
             "lessonId": "demo-pack-lesson-3",
             "questionId": "demo-pack-question-3",
+            "questionNumber": "3",
+            "questionType": "fill-blank",
+            "chapter": "分数与方程",
             "title": "合成练习三 · 一次方程",
             "knowledgePoint": "一次方程",
-            "prompt": "解方程 x + 3 = 8，并说明移项结果。",
+            "prompt": "解方程 $x + 3 = 8$：先写出移项后的算式，再写出方程的解。",
+            "givens": ["等式两边同时减去 3", "移项时正号变负号"],
+            "options": [],
+            "blanks": [
+                {"id": "b1", "label": "移项后右边算式", "answerType": "text", "correctAnswers": ["8-3", "8 - 3"], "tolerance": 0.0, "unit": ""},
+                {"id": "b2", "label": "方程的解 x =", "answerType": "numeric", "correctAnswers": ["5"], "tolerance": 0.0, "unit": ""},
+            ],
+            "correctAnswer": "5",
+            "correctAnswers": ["5"],
+            "answerSpec": None,
         },
     ]
 
@@ -95,6 +131,34 @@ def _ensure_publication(store: AppStore, manifest: dict[str, Any]) -> dict[str, 
             existing_lesson is not None and existing_lesson.get("status") == "published"
         ):
             continue
+        question_payload = {
+            "question": {
+                "id": spec["questionId"],
+                "title": spec["title"],
+                "questionType": spec["questionType"],
+                "chapter": spec["chapter"],
+                "knowledgePoint": spec["knowledgePoint"],
+                "questionNumber": spec["questionNumber"],
+                "prompt": spec["prompt"],
+                "givens": spec["givens"],
+                "options": spec["options"],
+                "blanks": spec.get("blanks", []),
+                "contentBlocks": [],
+                "correctAnswer": spec["correctAnswer"],
+                "correctAnswers": spec["correctAnswers"],
+                "answerSpec": spec["answerSpec"],
+            },
+            "modelRun": {
+                "requestedProvider": "mock",
+                "provider": "synthetic-fixture",
+                "model": "demo-pack-v1",
+                "fallback": False,
+            },
+            "quality": {"status": "ready", "validatorVersion": "demo-pack-v1"},
+        }
+        question_payload["question"]["contentBlocks"] = build_question_content_blocks(
+            question_payload, spec["prompt"], [],
+        )
         store.save_lesson({
             "lessonId": spec["lessonId"],
             "title": spec["title"],
@@ -103,15 +167,7 @@ def _ensure_publication(store: AppStore, manifest: dict[str, Any]) -> dict[str, 
             "sourceUploadId": None,
             "knowledgePoints": [spec["knowledgePoint"]],
             "blocks": [],
-            "questionPayload": {
-                "question": {
-                    "id": spec["questionId"],
-                    "title": spec["title"],
-                    "knowledgePoint": spec["knowledgePoint"],
-                    "prompt": spec["prompt"],
-                },
-                "quality": {"status": "ready", "validatorVersion": "demo-pack-v1"},
-            },
+            "questionPayload": question_payload,
             "guideCards": [],
         })
     expected_lessons = publication_spec["lessonIds"]
@@ -176,18 +232,75 @@ def _ensure_assignment(store: AppStore, manifest: dict[str, Any], publication: d
         planning_store=AssignmentPlanningStore(engine=store.engine),
     )
     plan = planner.create_plan(class_id=class_id, publication_id=publication["publicationId"], now=SEED_TIME)
+    now_ts = float(int(time.time()))
     assignment = planner.planning_store.confirm_and_create_assignment(
         plan_id=plan["planId"],
         class_id=class_id,
         publication_id=publication["publicationId"],
         title=assignment_spec["title"],
-        due_at=SEED_TIME + 7 * 86_400,
+        due_at=now_ts + 7 * 86_400,
         source_fingerprint=plan["sourceFingerprint"],
         warning_confirmed=True,
         assignment_id=assignment_id,
         created_at=SEED_TIME,
     )
     return assignment
+
+
+def _ensure_demo_chapter(store: AppStore, manifest: dict[str, Any]) -> None:
+    """Seed one synthetic math chapter so /studio is immediately demonstrable in demo mode."""
+    chapter_store = ChapterStore(engine=store.engine)
+    if chapter_store.load_chapter(DEMO_CHAPTER_ID) is not None:
+        return
+    revision_id = "demo-pack-chapter-rev-1"
+    page_text = (
+        "第 1 节 分数比较与通分：比较异分母分数大小时，先找公分母通分，再比较分子大小。\n"
+        "第 2 节 一元一次方程移项：把方程一边的项改变符号后移到另一边，称为移项，移项必须变号。"
+    )
+    chapter = {
+        "chapterId": DEMO_CHAPTER_ID,
+        "subject": "math",
+        "title": "分数与一元一次方程（合成演示章节）",
+        "teachingMode": "practice",
+        "status": "published",
+        "version": 1,
+        "recordVersion": 1,
+        "sourceRevisions": [
+            {
+                "sourceRevisionId": revision_id,
+                "sourceFileSha256": None,
+                "uploadId": None,
+                "sourceVersion": "1",
+                "license": "CC0-synthetic-demo",
+                "sourceTitle": "Dotty Tutor 合成演示章节",
+                "sourceUrl": None,
+                "attributionText": "完全合成演示教材，不含真实教材版权内容。",
+                "distributionScope": "classroom",
+                "pageStart": 1,
+                "pageEnd": 1,
+                "pages": [
+                    {
+                        "page": 1,
+                        "text": page_text,
+                        "regions": [],
+                        "flags": [],
+                        "sentences": [],
+                    }
+                ],
+                "fingerprint": hashlib.sha256(page_text.encode("utf-8")).hexdigest(),
+                "missingPages": [],
+                "issues": [],
+                "createdAt": SEED_TIME,
+            }
+        ],
+        "lessons": [],
+        "currentLessonIds": list(manifest["publication"]["lessonIds"]),
+        "reviewIssues": [],
+        "publicationId": None,
+        "publications": [],
+        "createdAt": SEED_TIME,
+    }
+    chapter_store.create_chapter(chapter)
 
 
 def _ensure_sessions_and_attempts(store: AppStore, manifest: dict[str, Any], assignment: dict[str, Any]) -> None:
@@ -217,12 +330,34 @@ def _ensure_sessions_and_attempts(store: AppStore, manifest: dict[str, Any], ass
                 attempt_id=attempt["attemptId"],
                 session_id=session_id,
                 question_id=attempt["questionId"],
-                response={"text": "synthetic answer"},
+                response=_synthetic_response(attempt["questionId"], attempt["assessment"]),
                 assessment=attempt["assessment"],
                 hint_level=index % 2,
                 duration_ms=1000 + index * 100,
                 created_at=SEED_TIME + index + 1,
             )
+
+
+def _synthetic_response(question_id: str, assessment: str) -> dict[str, Any]:
+    """Return a structured response whose deterministic verdict matches the manifest fixture."""
+    if question_id == "demo-pack-question-1":
+        choice = "B" if assessment == "correct" else "A"
+        return {"text": f"我选择 {choice}", "interactionResult": {"selectedOptions": [choice]}}
+    if question_id == "demo-pack-question-2":
+        if assessment == "correct":
+            blanks = {"b1": "3", "b2": "1/2"}
+        elif assessment == "partial":
+            blanks = {"b1": "3", "b2": "3/9"}
+        else:
+            blanks = {"b1": "2", "b2": "2/9"}
+        return {"text": f"分子和 {blanks['b1']}，结果 {blanks['b2']}", "interactionResult": {"blankAnswers": blanks}}
+    if assessment == "correct":
+        blanks = {"b1": "8-3", "b2": "5"}
+    elif assessment == "partial":
+        blanks = {"b1": "8-3", "b2": "6"}
+    else:
+        blanks = {"b1": "8+3", "b2": "11"}
+    return {"text": f"移项 {blanks['b1']}，x = {blanks['b2']}", "interactionResult": {"blankAnswers": blanks}}
 
 
 def _ensure_mistakes(store: AppStore, manifest: dict[str, Any], publication: dict[str, Any]) -> list[str]:
@@ -255,14 +390,14 @@ def _ensure_mistakes(store: AppStore, manifest: dict[str, Any], publication: dic
             "guideCards": [],
             "ocrRun": {"provider": "none", "status": "not_used"},
             "modelRun": {"provider": "synthetic-fixture", "model": "none"},
-            "originalAnswer": "synthetic answer",
+            "originalAnswer": "x = 11（移项未变号）" if question["id"] == "demo-pack-question-3" else "未通分直接比较分母",
             "subject": "数学",
             "gradeBand": "初中",
-            "chapter": "合成演示章节",
+            "chapter": "分数与方程",
             "knowledgePoint": question["knowledgePoint"],
             "errorReason": attempt["errorReason"],
             "aiErrorReason": None,
-            "notes": "synthetic demo pack; no OCR or model was used",
+            "notes": "合成演示错题（无真实学生隐私数据）",
             "status": "unmastered",
             "createdAt": SEED_TIME + index,
             "updatedAt": SEED_TIME + index,
@@ -371,6 +506,7 @@ def seed_bundle(database_url: str, *, data_root: str | Path | None = None, manif
     store = AppStore(database_url=database_url, data_root=data_root)
     try:
         publication = _ensure_publication(store, loaded)
+        _ensure_demo_chapter(store, loaded)
         _ensure_class(store, loaded)
         assignment = _ensure_assignment(store, loaded, publication)
         _ensure_sessions_and_attempts(store, loaded, assignment)
@@ -401,6 +537,7 @@ def main() -> int:
             result = verify_bundle(store, manifest)
         else:
             publication = _ensure_publication(store, manifest)
+            _ensure_demo_chapter(store, manifest)
             _ensure_class(store, manifest)
             assignment = _ensure_assignment(store, manifest, publication)
             _ensure_sessions_and_attempts(store, manifest, assignment)

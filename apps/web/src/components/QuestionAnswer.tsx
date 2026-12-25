@@ -17,6 +17,8 @@ interface QuestionAnswerProps {
   onSubQuestionChange?: (id: string, answer: SubQuestionAnswer) => void;
   /** 复习/陪练展示原题时使用，避免学生误以为还能提交原题。 */
   readOnly?: boolean;
+  /** 选中选项后的引导提示里对应的提交按钮名称。 */
+  submitActionLabel?: string;
 }
 
 /**
@@ -38,6 +40,7 @@ export function QuestionAnswer({
   subQuestionAnswers,
   onSubQuestionChange,
   readOnly = false,
+  submitActionLabel = "提交回答",
 }: QuestionAnswerProps) {
   const [localSubQuestionAnswers, setLocalSubQuestionAnswers] = useState<Record<string, SubQuestionAnswer>>({});
   const renderedSubQuestionAnswers = subQuestionAnswers ?? localSubQuestionAnswers;
@@ -162,8 +165,8 @@ export function QuestionAnswer({
           onSelectOption={onSelectOption}
           readOnly={readOnly}
         />
-        {selectedOptions.length > 0 && (
-          <p className="selected-option">已选择 {selectedOptions.join("、")}，确认后点击“提交回答”。</p>
+        {!readOnly && selectedOptions.length > 0 && (
+          <p className="selected-option">已选择 {selectedOptions.join("、")}，确认后点击“{submitActionLabel}”。</p>
         )}
       </>
     );

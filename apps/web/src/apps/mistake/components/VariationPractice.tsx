@@ -93,6 +93,7 @@ export function VariationPractice({ mistakeId, autoStart = false, onStageChange,
           onNumericChange={state.setNumericAnswer}
           onDrawConnectionsChange={() => undefined}
           readOnly={locked}
+          submitActionLabel={retryable ? "重新提交" : "提交验证答案"}
         />
       </div>
       {answered && (

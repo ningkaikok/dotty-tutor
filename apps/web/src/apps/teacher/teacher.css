@@ -79,6 +79,9 @@
 .knowledge-point-grid dl div { padding: 8px; border-radius: var(--radius-sm); background: var(--c-brand-soft); }
 .knowledge-point-grid dt { color: var(--c-ink-muted); font-size: 10px; }
 .knowledge-point-grid dd { margin: 5px 0 0; color: var(--c-ink); font-size: 18px; font-weight: 700; }
+.dashboard-evidence-drawer { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--c-ground); }
+.dashboard-evidence-drawer > summary { color: var(--c-brand); font-size: 12px; font-weight: 700; cursor: pointer; user-select: none; }
+.dashboard-evidence-drawer .dashboard-evidence-list { margin-top: 10px; padding-top: 0; border-top: 0; }
 .dashboard-evidence-list { display: grid; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--c-ground); }
 .dashboard-evidence-list > strong { color: var(--c-brand); font-size: 11px; }
 .dashboard-evidence-list > small { color: var(--c-ink-muted); font-size: 11px; }
@@ -114,13 +117,13 @@
 .lecture-checklist-item-heading small, .lecture-checklist-item-heading > span { color: var(--c-ink-muted); font-size: 11px; }
 .lecture-checklist-reasons { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .lecture-checklist-reasons span { padding: 4px 7px; border-radius: 999px; color: var(--c-ink-muted); background: var(--c-brand-soft); font-size: 11px; }
-.lecture-checklist-students { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
-.lecture-checklist-students li { display: flex; gap: 8px; align-items: baseline; color: var(--c-brand); font-size: 12px; }
+.lecture-checklist-students { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.lecture-checklist-students li { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; color: var(--c-brand); font-size: 12px; }
 .lecture-checklist-students small, .lecture-checklist-students em { color: var(--c-ink-muted); font-size: 11px; font-style: normal; }
-.lecture-checklist-evidence { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.lecture-checklist-evidence-ref { display: inline-flex; align-items: center; gap: 3px; }
-.lecture-checklist-evidence-ref code { color: var(--c-ink-muted); font-size: 10px; }
-.lecture-checklist-evidence-ref button { min-height: 28px; padding: 2px 6px; border: 1px solid var(--c-line-strong); border-radius: 5px; color: var(--c-brand); background: var(--c-brand-soft); font-size: 10px; cursor: pointer; }
+.lecture-checklist-evidence { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.lecture-checklist-evidence-ref { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 7px; border: 1px solid var(--c-line); border-radius: 999px; background: var(--c-surface); }
+.lecture-checklist-evidence-ref code { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-ink-muted); font-size: 10px; }
+.lecture-checklist-evidence-ref button { min-height: 22px; padding: 1px 6px; border: 1px solid var(--c-line-strong); border-radius: 999px; color: var(--c-brand); background: var(--c-brand-soft); font-size: 10px; cursor: pointer; }
 
 @media (max-width: 900px) { .teacher-layout { grid-template-columns: 1fr; } .teacher-sidebar { position: static; } .assignment-form { grid-template-columns: 1fr 1fr; } .assignment-form button { grid-column: 2; } }
 @media (max-width: 620px) { .teacher-shell { width: min(100% - 24px, 1180px); } .member-form, .assignment-form { grid-template-columns: 1fr; } .assignment-form button { grid-column: auto; } .dashboard-summary-grid { grid-template-columns: repeat(2, 1fr); } .knowledge-point-grid dl { grid-template-columns: repeat(2, 1fr); } }

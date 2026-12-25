@@ -1,7 +1,18 @@
 import { useEffect, useState } from "react";
 import { loadRoster } from "../../api/classroom";
-import { protectedSession, setCurrentLearnerId, useLearnerId } from "../../api/identity";
+import { DEMO_LEARNER_ID } from "../../api/client";
+import { currentLearnerId, protectedSession, setCurrentLearnerId, useLearnerId } from "../../api/identity";
 import type { RosterEntry } from "../../types/classroom";
+
+const DEMO_PACK_LEARNER_PREFIX = "demo-pack-learner-";
+
+function hasExplicitSavedLearner(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && Boolean(localStorage.getItem("dotty-learner-id")?.trim());
+  } catch {
+    return false;
+  }
+}
 
 /**
  * 学生端"我是谁"选择器。
@@ -26,7 +37,20 @@ export function StudentIdentityPicker() {
     let cancelled = false;
     loadRoster()
       .then((items) => {
-        if (!cancelled) setRoster(items);
+        if (cancelled) return;
+        setRoster(items);
+        // 首次打开 --profile demo 演示环境时，如果用户还没手动选过身份，
+        // 且花名册里有合成演示学生（demo-pack-learner-*），自动切到首位演示学生，
+        // 避免初次访客落在 local-demo 的空白页面；真实班级花名册不受影响。
+        if (
+          !protectedSession()
+          && currentLearnerId() === DEMO_LEARNER_ID
+          && !hasExplicitSavedLearner()
+          && !items.some((entry) => entry.learnerId === DEMO_LEARNER_ID)
+        ) {
+          const demoEntry = items.find((entry) => entry.learnerId.startsWith(DEMO_PACK_LEARNER_PREFIX));
+          if (demoEntry) setCurrentLearnerId(demoEntry.learnerId);
+        }
       })
       .catch(() => {
         // 花名册读不到不影响做题：保持当前身份、不显示选择器即可，不要弹错误打断学生。

@@ -1,8 +1,10 @@
+import type { SyntheticEvent } from "react";
 import type { EvaluationEvidence as EvaluationEvidenceData, Question } from "../types/index";
 
 interface EvaluationEvidenceProps {
   evidence?: Record<string, unknown>;
   question?: Question;
+  onExpand?: () => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -147,13 +149,17 @@ function renderEvidence(evidence: EvaluationEvidenceData, question?: Question) {
 }
 
 /** Render deterministic grading facts without revealing answer content. */
-export function EvaluationEvidence({ evidence, question }: EvaluationEvidenceProps) {
+export function EvaluationEvidence({ evidence, question, onExpand }: EvaluationEvidenceProps) {
   if (!evidence || Object.keys(evidence).length === 0 || !isRecord(evidence)) return null;
   const parsed = asEvidence(evidence);
   if (!parsed) return null;
 
+  const handleToggle = (event: SyntheticEvent<HTMLDetailsElement>) => {
+    if (event.currentTarget.open) onExpand?.();
+  };
+
   return (
-    <details className="evaluation-evidence">
+    <details className="evaluation-evidence" onToggle={handleToggle}>
       <summary>为什么这样判</summary>
       <div className="evaluation-evidence-body">
         {renderEvidence(parsed, question)}

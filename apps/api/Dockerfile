@@ -25,6 +25,8 @@ RUN groupadd --system dotty \
     && chown -R dotty:dotty /app /data
 
 COPY --chown=dotty:dotty apps/api /app/apps/api
+COPY --chown=dotty:dotty scripts/seed_demo_bundle.py /app/scripts/seed_demo_bundle.py
+COPY --chown=dotty:dotty examples/demo-pack/manifest.json /app/examples/demo-pack/manifest.json
 
 USER dotty
 

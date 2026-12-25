@@ -1,5 +1,7 @@
 import { QuestionAnswer } from "../../components/QuestionAnswer";
 import { EvaluationEvidence } from "../../components/EvaluationEvidence";
+import { GuardrailInspector } from "../../components/GuardrailInspector";
+import { buildPaperGuardrailTrace } from "../../components/guardrailInspectorView";
 import { RichText } from "../../RichText";
 import type { ExerciseAttemptInput, QuestionPayload, SubQuestionAnswer, TutorReply } from "../../types/index";
 
@@ -116,10 +118,10 @@ export function StudentQuestionWorkspace({
           onDrawConnectionsChange={onDrawConnectionsChange}
           onSubQuestionChange={onSubQuestionChange}
         />
-        {question.givens.length > 0 && (
+        {(question.givens?.length ?? 0) > 0 && (
           <div className="student-question-givens" aria-label="题目条件（辅助读题）">
             <span className="student-question-givens-heading">题目条件</span>
-            {question.givens.map((given) => (
+            {(question.givens ?? []).map((given) => (
               <span key={given}><RichText text={given} /></span>
             ))}
           </div>
@@ -176,7 +178,24 @@ export function StudentQuestionWorkspace({
         </section>
       )}
 
-      <EvaluationEvidence evidence={reply?.guideContext.evaluationEvidence as Record<string, unknown> | undefined} question={payload.question} />
+      <EvaluationEvidence
+        evidence={reply?.guideContext.evaluationEvidence as Record<string, unknown> | undefined}
+        question={payload.question}
+        onExpand={autoAdvancing && !autoAdvancePaused ? onPauseAutoAdvance : undefined}
+      />
+
+      {reply && (
+        <GuardrailInspector
+          trace={buildPaperGuardrailTrace({
+            reply,
+            question: payload.question,
+            modelRun: payload.modelRun,
+            lastAssessment,
+            mistakeNotice,
+          })}
+          onExpand={autoAdvancing && !autoAdvancePaused ? onPauseAutoAdvance : undefined}
+        />
+      )}
 
       {autoAdvancing && (
         <div className="student-auto-advance">

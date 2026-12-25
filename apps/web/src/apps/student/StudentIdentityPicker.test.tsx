@@ -107,4 +107,15 @@ describe("StudentIdentityPicker", () => {
 
     expect(currentLearnerId()).toBe("stu-001");
   });
+
+  it("演示模式首次进入且存在合成演示学生时，自动选中首位演示学生", async () => {
+    stubRoster([
+      { learnerId: "demo-pack-learner-a", displayName: "演示学生A", classId: "demo-pack-class", className: "合成演示班" },
+      { learnerId: "demo-pack-learner-b", displayName: "演示学生B", classId: "demo-pack-class", className: "合成演示班" },
+    ]);
+    render(<StudentIdentityPicker />);
+
+    await waitFor(() => expect(currentLearnerId()).toBe("demo-pack-learner-a"));
+    expect(await screen.findByRole("combobox")).toHaveValue("demo-pack-learner-a");
+  });
 });

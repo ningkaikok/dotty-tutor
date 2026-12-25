@@ -261,6 +261,61 @@ export function TeacherClassroomApp() {
                   <div className="knowledge-point-grid">
                     {dashboard.knowledgePoints.map((point) => {
                       const evidenceItems = point.evidence ?? [];
+                      const evidenceRows = evidenceItems.map((evidence) => {
+                        const reviewKey = `${point.knowledgePointId}:${evidence.learnerId}:${evidence.questionId}`;
+                        const overrideKey = `${point.knowledgePointId}:${evidence.learnerId}`;
+                        return (
+                          <div className="dashboard-evidence-row" key={reviewKey} aria-busy={reviewPendingKey === reviewKey}>
+                            <span>
+                              {evidence.displayName} · {evidence.questionId} · {evidence.assessment}
+                              {evidence.reviewStatus === "overturned" && ` → ${evidence.correctedAssessment}`}
+                            </span>
+                            <div>
+                              <Button
+                                className="secondary-button"
+                                disabled={pending === "review"}
+                                onClick={() => void saveTeacherReview({
+                                  learnerId: evidence.learnerId,
+                                  questionId: evidence.questionId,
+                                  knowledgePointId: point.knowledgePointId,
+                                  action: "reviewed",
+                                }, `${reviewKey}:review`)}
+                              >复核</Button>
+                              <Button
+                                className="secondary-button"
+                                disabled={pending === "review"}
+                                onClick={() => void saveTeacherReview({
+                                  learnerId: evidence.learnerId,
+                                  questionId: evidence.questionId,
+                                  knowledgePointId: point.knowledgePointId,
+                                  action: "overturned",
+                                  correctedAssessment: "correct",
+                                }, `${reviewKey}:overturn`)}
+                              >判错了</Button>
+                              <select
+                                aria-label={`${evidence.displayName} 的掌握度覆盖`}
+                                value={overrideScores[overrideKey] ?? ""}
+                                onChange={(event) => setOverrideScores((current) => ({ ...current, [overrideKey]: event.target.value }))}
+                              >
+                                <option value="">覆盖掌握度…</option>
+                                <option value="0.2">需帮助</option>
+                                <option value="0.55">发展中</option>
+                                <option value="0.85">已掌握</option>
+                              </select>
+                              <Button
+                                className="secondary-button"
+                                disabled={pending === "review" || !overrideScores[overrideKey]}
+                                onClick={() => void saveTeacherReview({
+                                  learnerId: evidence.learnerId,
+                                  knowledgePointId: point.knowledgePointId,
+                                  action: "mastery_override",
+                                  masteryScore: Number(overrideScores[overrideKey]),
+                                }, `${reviewKey}:override`)}
+                              >保存掌握度</Button>
+                            </div>
+                          </div>
+                        );
+                      });
                       return (
                       <article key={point.knowledgePointId}>
                         <div>
@@ -273,65 +328,18 @@ export function TeacherClassroomApp() {
                           <div><dt>发展中</dt><dd>{point.distribution.developing}</dd></div>
                           <div><dt>已掌握</dt><dd>{point.distribution.mastered}</dd></div>
                         </dl>
-                        <div className="dashboard-evidence-list">
-                          <strong>作答证据与教师复核</strong>
-                          {evidenceItems.length === 0 && <small>暂无作答证据</small>}
-                          {evidenceItems.map((evidence) => {
-                            const reviewKey = `${point.knowledgePointId}:${evidence.learnerId}:${evidence.questionId}`;
-                            const overrideKey = `${point.knowledgePointId}:${evidence.learnerId}`;
-                            return (
-                              <div className="dashboard-evidence-row" key={reviewKey} aria-busy={reviewPendingKey === reviewKey}>
-                                <span>
-                                  {evidence.displayName} · {evidence.questionId} · {evidence.assessment}
-                                  {evidence.reviewStatus === "overturned" && ` → ${evidence.correctedAssessment}`}
-                                </span>
-                                <div>
-                                  <Button
-                                    className="secondary-button"
-                                    disabled={pending === "review"}
-                                    onClick={() => void saveTeacherReview({
-                                      learnerId: evidence.learnerId,
-                                      questionId: evidence.questionId,
-                                      knowledgePointId: point.knowledgePointId,
-                                      action: "reviewed",
-                                    }, `${reviewKey}:review`)}
-                                  >复核</Button>
-                                  <Button
-                                    className="secondary-button"
-                                    disabled={pending === "review"}
-                                    onClick={() => void saveTeacherReview({
-                                      learnerId: evidence.learnerId,
-                                      questionId: evidence.questionId,
-                                      knowledgePointId: point.knowledgePointId,
-                                      action: "overturned",
-                                      correctedAssessment: "correct",
-                                    }, `${reviewKey}:overturn`)}
-                                  >判错了</Button>
-                                  <select
-                                    aria-label={`${evidence.displayName} 的掌握度覆盖`}
-                                    value={overrideScores[overrideKey] ?? ""}
-                                    onChange={(event) => setOverrideScores((current) => ({ ...current, [overrideKey]: event.target.value }))}
-                                  >
-                                    <option value="">覆盖掌握度…</option>
-                                    <option value="0.2">需帮助</option>
-                                    <option value="0.55">发展中</option>
-                                    <option value="0.85">已掌握</option>
-                                  </select>
-                                  <Button
-                                    className="secondary-button"
-                                    disabled={pending === "review" || !overrideScores[overrideKey]}
-                                    onClick={() => void saveTeacherReview({
-                                      learnerId: evidence.learnerId,
-                                      knowledgePointId: point.knowledgePointId,
-                                      action: "mastery_override",
-                                      masteryScore: Number(overrideScores[overrideKey]),
-                                    }, `${reviewKey}:override`)}
-                                  >保存掌握度</Button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
+                        {evidenceItems.length > 1 ? (
+                          <details className="dashboard-evidence-drawer">
+                            <summary>作答证据与教师复核（{evidenceItems.length} 条）</summary>
+                            <div className="dashboard-evidence-list">{evidenceRows}</div>
+                          </details>
+                        ) : (
+                          <div className="dashboard-evidence-list">
+                            <strong>作答证据与教师复核</strong>
+                            {evidenceItems.length === 0 && <small>暂无作答证据</small>}
+                            {evidenceRows}
+                          </div>
+                        )}
                       </article>
                       );
                     })}

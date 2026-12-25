@@ -43,7 +43,7 @@ function ChecklistItem({ item }: { item: LectureChecklistMistake }) {
             <span className="lecture-checklist-evidence" aria-label={`${student.displayName} 的证据引用`}>
               {student.evidenceRefs.map((reference) => (
                 <span key={reference} className="lecture-checklist-evidence-ref">
-                  <code>{reference}</code>
+                  <code title={reference}>{reference}</code>
                   <button
                     type="button"
                     aria-label={`复制证据引用 ${reference}`}

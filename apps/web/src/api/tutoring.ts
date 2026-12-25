@@ -1,4 +1,4 @@
-import type { TutorCanvasState, TutorFormulaRecognition, TutorInput, TutorReply, TutorThread, TutorTurnResult } from "../types/tutoring";
+import type { TutorCanvasState, TutorFormulaRecognition, TutorInput, TutorReply, TutorThread, TutorToolEvent, TutorTurnResult } from "../types/tutoring";
 import { apiGet, apiSend, enc, parse, qs } from "./client";
 import { currentLearnerId } from "./identity";
 
@@ -6,6 +6,9 @@ export const createTutorThread = (mistakeId: string, learnerId: string = current
   apiSend<TutorThread>("POST", `/api/mistakes/${mistakeId}/thread${qs({ learnerId })}`);
 
 export const loadTutorThread = (threadId: string) => apiGet<TutorThread>(`/api/tutor/threads/${threadId}`);
+
+export const loadTutorToolEvents = (threadId: string) =>
+  apiGet<TutorToolEvent[]>(`/api/tutor/threads/${enc(threadId)}/tool-events`);
 
 export const sendTutorMessage = (
   threadId: string,

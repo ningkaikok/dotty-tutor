@@ -2,8 +2,8 @@
 .materials-heading h1 { margin:8px 0; font-size:clamp(26px,3vw,36px); letter-spacing:-.04em; }
 .materials-heading p { margin:0; line-height:1.6; color:var(--c-ink-muted); }
 .materials-heading-actions { display:flex; flex:0 0 auto; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:9px; }
-.materials-shell a { color:var(--c-ink); text-decoration:none; }
-.materials-shell a:hover { text-decoration:underline; }
+:where(.materials-shell a:not(.ui-nav-link):not(.ui-button)) { color:var(--c-ink); text-decoration:none; }
+:where(.materials-shell a:not(.ui-nav-link):not(.ui-button):hover) { text-decoration:underline; }
 .materials-shell a:focus-visible, .materials-shell summary:focus-visible { outline:3px solid var(--c-ink-muted); outline-offset:4px; }
 .materials-add { position:relative; flex-shrink:0; }
 .materials-add summary { padding:12px 18px; border-radius:10px; background:var(--c-brand); color:white; cursor:pointer; font-weight:700; list-style:none; }
