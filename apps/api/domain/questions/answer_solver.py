@@ -2,12 +2,12 @@
 
 为什么需要这个模块——`verification` 阶段过去让模型自己给出一个布尔字段
 `solverAgreement`，字段名暗示"跑过求解器核对过"，但仓库里从未引入过 CAS/solver：
-那只是模型的自我断言。这违反了 `docs/product-roadmap.md` 记录的、三次独立外部评审
-一致认可的结论——"数学判对错交给确定性程序而非模型"。`answer_evaluator.py` 对学生
+那只是模型的自我断言。这违反了本项目“数学判对错交给确定性程序而非模型”的既定护栏
+（详见 `docs/adr/002-deterministic-tutor-guardrails.md`）。`answer_evaluator.py` 对学生
 作答就是这么做的，但核验阶段的 `solverAgreement` 一直是个例外，本模块补上这个缺口，
 把 `solverAgreement` 的裁决权收回到代码手里。
 
-设计边界（照抄 `docs/engineering-roadmap.md` "符号等价判题" 条目，不是新发明）：
+设计边界（符号等价判题护栏）：
 
 1. 只做等价性判断（parse + `simplify(a - b) == 0`，这里用等价的 `sympy.Expr.equals`
    实现），绝不解方程、绝不生成解题步骤——两侧输入本来就已经"声称"是答案，
